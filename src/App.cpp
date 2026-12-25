@@ -488,11 +488,11 @@ void SchedulerApp::Cancel(uint64_t id){
         if(!Save(false)){j=old;Message(L"Could not persist cancellation.",MB_OK|MB_ICONERROR);return;}Refresh();return;
     }
 }
-void SchedulerApp::About(){Message(L"ChatGPT Scheduler 0.1.3\nNative C++20 / MFC MDI.\nIsolated Edge/Chrome and experimental ChatGPT Windows app UI Automation.\nNo credentials stored by the scheduler.");}
+void SchedulerApp::About(){Message(L"ChatGPT Scheduler 0.1.4\nNative C++20 / MFC MDI.\nIsolated Edge/Chrome and experimental ChatGPT Windows app UI Automation.\nNo credentials stored by the scheduler.");}
 void SchedulerApp::InspectApp(){AppDiagnostic(false,false);}
 void SchedulerApp::InspectAppMenus(){AppDiagnostic(true,false);}
 void SchedulerApp::TestAppComposer(){
-    if(AfxMessageBox(L"Temporarily insert and clear a fixed diagnostic draft in the currently open ChatGPT conversation? No message will be sent.",MB_YESNO|MB_ICONQUESTION)==IDYES)AppDiagnostic(false,true);
+    if(AfxMessageBox(L"Confirm the currently open ChatGPT composer is empty. Temporarily insert and clear a fixed diagnostic draft? Do not interact with the app during the test. No message will be sent.",MB_YESNO|MB_ICONQUESTION)==IDYES)AppDiagnostic(false,true);
 }
 void SchedulerApp::AppDiagnostic(bool menus,bool composer){
     if(Busy()){Message(L"Wait for the running job before inspecting.");return;}

@@ -35,6 +35,23 @@ struct ChatUrl {
     std::wstring project, conversation, canonical;
 };
 
+// Diagnostic-only evidence. TextPattern is mandatory; Value/Legacy may be blank
+// even on a populated editor. A single provider-added line ending is accepted,
+// never arbitrary whitespace, and an empty line ending needs corroboration.
+inline bool ComposerEvidence(const std::optional<std::wstring>& value,
+                             const std::optional<std::wstring>& legacy,
+                             const std::optional<std::wstring>& text,
+                             std::wstring_view expected) {
+    if (!text) return false;
+    const auto compatible = [&](const auto& reading) {
+        return !reading || reading->empty() || *reading == expected;
+    };
+    if (!compatible(value) || !compatible(legacy)) return false;
+    if (*text == expected) return true;
+    if (*text != std::wstring(expected)+L"\n" && *text != std::wstring(expected)+L"\r\n") return false;
+    return !expected.empty() || (value && value->empty()) || (legacy && legacy->empty());
+}
+
 inline bool Equal(std::wstring_view a, std::wstring_view b) { return a == b; }
 inline bool SafeSegment(std::wstring_view s) {
     return !s.empty() && std::all_of(s.begin(), s.end(), [](wchar_t c) {

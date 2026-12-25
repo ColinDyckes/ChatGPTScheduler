@@ -99,6 +99,66 @@ void SetComposerValue(const Element& edit,const std::wstring& value){
     HRESULT hr=pattern->SetValue(bstr);SysFreeString(bstr);
     Check(SUCCEEDED(hr),L"Cannot set composer value; inspect draft.");
 }
+// Probe only the verified editor, not document/transcript text. Null BSTR
+// is unavailable, not an empty value. Log no actual non-whitespace content.
+struct ComposerReads {
+    std::optional<std::wstring> value, legacy, text;
+    bool Is(std::wstring_view expected) const {return ComposerEvidence(value,legacy,text,expected);}
+};
+std::wstring HexCode(unsigned n){
+    std::wstring result(n>0xffff?8:4,L'0');
+    for(auto it=result.rbegin();it!=result.rend();++it){*it=L"0123456789ABCDEF"[n&15u];n>>=4;}
+    return result;
+}
+void ReportReading(Log& log,const wchar_t* label,HRESULT hr,BSTR b,std::optional<std::wstring>& result){
+    std::wstring msg=std::wstring(label)+L" HRESULT=0x"+HexCode(static_cast<unsigned>(hr));
+    if(SUCCEEDED(hr)&&b){
+        result=std::wstring(b,SysStringLen(b));
+        msg+=L" chars="+std::to_wstring(result->size());
+        if(result->size()<=32&&std::all_of(result->begin(),result->end(),[](wchar_t c){
+            return c==L' '||c==L'\r'||c==L'\n'||c==L'\t'||c==0x00a0||c==0x200b||c==0xfeff;
+        })){
+            msg+=L" whitespace/format codes:";
+            for(wchar_t c:*result)msg+=L" U+"+HexCode(static_cast<unsigned>(c));
+        }
+    }else msg+=L" unavailable (no string)";
+    SysFreeString(b);log.line(msg);
+}
+ComposerReads ReadComposer(const Element& edit,Log& log,const wchar_t* phase){
+    log.line(std::wstring(L"*** Composer ")+phase);
+    ComposerReads r;
+    BSTR b=nullptr;
+    auto p=Pattern<IUIAutomationValuePattern>(edit,UIA_ValuePatternId);
+    HRESULT hr=p?p->get_CurrentValue(&b):E_NOINTERFACE;
+    ReportReading(log,L"Value",hr,b,r.value);
+    BOOL ro=TRUE;hr=p?p->get_CurrentIsReadOnly(&ro):E_NOINTERFACE;
+    log.line(L"Value IsReadOnly HRESULT=0x"+HexCode(static_cast<unsigned>(hr))+
+        (SUCCEEDED(hr)?(ro?L" true":L" false"):L" unavailable"));
+    b=nullptr;
+    auto legacy=Pattern<IUIAutomationLegacyIAccessiblePattern>(edit,UIA_LegacyIAccessiblePatternId);
+    hr=legacy?legacy->get_CurrentValue(&b):E_NOINTERFACE;
+    ReportReading(log,L"Legacy Value",hr,b,r.legacy);
+    auto text=Pattern<IUIAutomationTextPattern>(edit,UIA_TextPatternId);
+    ComPtr<IUIAutomationTextRange> range;
+    hr=text?text->get_DocumentRange(range.GetAddressOf()):E_NOINTERFACE;
+    log.line(L"Text DocumentRange HRESULT=0x"+HexCode(static_cast<unsigned>(hr)));
+    b=nullptr;
+    hr=SUCCEEDED(hr)&&range?range->GetText(4096,&b):FAILED(hr)?hr:E_FAIL;
+    ReportReading(log,L"Text GetText (maximum 4096)",hr,b,r.text);
+    if(r.text&&r.text->size()>=4096){r.text.reset();log.line(L"Text read capped; not usable for verification.");}
+    return r;
+}
+HRESULT DiagnosticSetValue(const Element& edit,const std::wstring& value,Log& log){
+    auto p=Pattern<IUIAutomationValuePattern>(edit,UIA_ValuePatternId);
+    BOOL ro=TRUE;
+    HRESULT hr=p?p->get_CurrentIsReadOnly(&ro):E_NOINTERFACE;
+    if(FAILED(hr)||ro){log.line(L"Diagnostic SetValue skipped: writable pattern not verified.");return FAILED(hr)?hr:E_ACCESSDENIED;}
+    BSTR b=SysAllocString(value.c_str());
+    if(!b)return E_OUTOFMEMORY;
+    hr=p->SetValue(b);SysFreeString(b);
+    log.line(L"Diagnostic SetValue HRESULT=0x"+HexCode(static_cast<unsigned>(hr)));
+    return hr;
+}
 bool SameTarget(const ChatUrl& a,const ChatUrl& b){
     // Only scoped URLs prove project membership in this experimental route.
     return SameProject(a,b)&&a.conversation==b.conversation;
@@ -249,7 +309,7 @@ struct Desktop {
         }catch(const Failure& f){log.line(f.message);return -1;}
     }
     void DiscoverRenderer(){
-        log.line(L"V0.1.3 renderer probe (read-only accessibility requests).");
+        log.line(L"V0.1.4 renderer probe (read-only accessibility requests).");
         EnumChildWindows(window,EnumAppChild,reinterpret_cast<LPARAM>(&children));
         log.line(L"Child HWNDs: "+std::to_wstring(children.size())+(children.size()>=128?L" (capped)":L""));
         for(auto& c:children){
@@ -301,7 +361,7 @@ struct Desktop {
         if(outerDocs==0&&renderersWithDocs!=1)log.line(L"No unique UIA document found; scheduled route will stop safely.");
     }
     void Dump(){
-        log.line(L"V0.1.3 privacy-filtered diagnostic; unknown labels, addresses and transcript text omitted.");
+        log.line(L"V0.1.4 privacy-filtered diagnostic; unknown labels, addresses and transcript text omitted.");
         auto controls=Scan(root,false);
         bool document=Type(root)==UIA_DocumentControlTypeId;
         for(auto& e:controls)document|=Type(e)==UIA_DocumentControlTypeId;
@@ -453,39 +513,51 @@ struct Desktop {
         Check(Selected(label,choice),L"Cannot verify selected model or reasoning effort.");
     }
     Element Composer(){return Unique(Scan(root),[](auto& e){auto n=Name(e);return Type(e)==UIA_EditControlTypeId&&(n==L"Message ChatGPT"||n==L"Ask anything"||Id(e)==L"prompt-textarea"||Class(e)==L"ProseMirror");});}
+    bool SameElement(const Element& a,const Element& b){
+        BOOL same=FALSE;return SUCCEEDED(automation->CompareElements(a.Get(),b.Get(),&same))&&same;
+    }
+    // Disabled Send is corroboration, never proof of emptiness by itself.
+    bool DiagnosticSendState(bool wantEnabled){
+        int count=0;bool matched=false;
+        for(auto& e:Scan(root))if(Visible(e)&&Type(e)==UIA_ButtonControlTypeId){
+            auto n=Name(e);if(n!=L"Send"&&n!=L"Send message"&&n!=L"Send prompt")continue;
+            ++count;BOOL enabled=FALSE;matched=SUCCEEDED(e->get_CurrentIsEnabled(&enabled))&&(enabled!=FALSE)==wantEnabled;
+        }
+        log.line(L"Visible Send controls: "+std::to_wstring(count)+
+            (count==1&&matched?(wantEnabled?L" (enabled)":L" (disabled)"):L" (state not verified)"));
+        return count==1&&matched;
+    }
     void TestComposer(){
         static const std::wstring sample=L"Scheduler diagnostic draft (not submitted)";
-        auto edit=Composer();auto initial=Value(edit);
-        Check(initial&&initial->empty(),L"Composer not verifiably empty; no diagnostic draft inserted.");
-        bool setOk=false;
-        try{SetComposerValue(edit,sample);setOk=true;}catch(const Failure& f){log.line(f.message);}
-        auto after=Composer();BOOL same=FALSE;
-        Check(SUCCEEDED(automation->CompareElements(edit.Get(),after.Get(),&same))&&same,L"Composer changed: inspect any diagnostic draft manually.");
-        auto readback=Value(after);
-        if(readback&&readback->empty()){
-            throw Failure{L"UIA insertion not observed; composer remains empty."};
-        }
-        Check(readback&&*readback==sample,L"Unexpected composer value; not overwritten; inspect draft manually.");
+        auto edit=Composer();
+        auto initial=ReadComposer(edit,log,L"initial");
+        log.line(initial.Is(sample)?L"Initial text matches fixed diagnostic sample; left untouched.":L"Initial text does not verifiably match diagnostic sample.");
+        bool sendDisabled=DiagnosticSendState(false);
+        Check(initial.Is(L"")&&sendDisabled,L"Composer not verifiably empty; no diagnostic draft inserted.");
+        auto current=Composer();
+        Check(SameElement(edit,current)&&ReadComposer(current,log,L"before insertion").Is(L"")&&DiagnosticSendState(false),
+            L"Composer changed before insertion; no diagnostic draft inserted.");
+        HRESULT setHr=DiagnosticSetValue(current,sample,log);
+        std::this_thread::sleep_for(350ms);
+        auto after=Composer();
+        Check(SameElement(edit,after),L"Composer changed: inspect any diagnostic draft manually.");
+        auto readback=ReadComposer(after,log,L"after insertion");
+        if(readback.Is(L""))throw Failure{L"UIA insertion not observed; composer remains empty. No keyboard input attempted."};
+        Check(readback.Is(sample),L"Unexpected composer value; not overwritten; inspect draft manually.");
         log.line(L"Exact diagnostic draft readback verified.");
-        try{
-            int sendEnabled=0;
-            for(auto& e:Scan(root))if(Visible(e)&&Enabled(e)&&Type(e)==UIA_ButtonControlTypeId){
-                auto n=Name(e);if(n==L"Send"||n==L"Send message"||n==L"Send prompt")++sendEnabled;
-            }
-            log.line(L"Enabled Send controls with diagnostic draft: "+std::to_wstring(sendEnabled)+L" (not invoked).");
-        }catch(const Failure& f){log.line(f.message);}
-        // No Send invocation. Restore only the original empty editor with exact test content.
-        auto current=Composer();same=FALSE;
-        Check(SUCCEEDED(automation->CompareElements(edit.Get(),current.Get(),&same))&&same,L"Composer changed before cleanup; inspect draft manually.");
-        auto beforeClear=Value(current);
-        Check(beforeClear&&*beforeClear==sample,L"Draft changed during test; not overwritten.");
-        SetComposerValue(current,L"");
-        auto restored=Composer();same=FALSE;
-        Check(SUCCEEDED(automation->CompareElements(edit.Get(),restored.Get(),&same))&&same,L"Composer changed during cleanup; inspect draft manually.");
-        auto cleared=Value(restored);
-        Check(cleared&&cleared->empty(),L"Could not verify restored empty editor; inspect draft manually.");
+        bool sendEnabled=false;
+        try{sendEnabled=DiagnosticSendState(true);}catch(const Failure& f){log.line(f.message);}
+        // Restore only the original verified editor with exact test content.
+        current=Composer();
+        Check(SameElement(edit,current)&&ReadComposer(current,log,L"before cleanup").Is(sample),
+            L"Draft changed during test; not overwritten. Inspect draft manually.");
+        HRESULT clearHr=DiagnosticSetValue(current,L"",log);
+        std::this_thread::sleep_for(350ms);
+        auto restored=Composer();
+        Check(SameElement(edit,restored)&&ReadComposer(restored,log,L"after cleanup").Is(L"")&&DiagnosticSendState(false),
+            L"Could not verify restored empty editor; inspect draft manually.");
         log.line(L"Empty composer restored. No Send attempted.");
-        Check(setOk,L"SetValue reported failure despite observed draft; verify provider behavior.");
+        Check(SUCCEEDED(setHr)&&SUCCEEDED(clearHr)&&sendEnabled,L"Draft restored but provider status or Send state not verified.");
     }
 
 };

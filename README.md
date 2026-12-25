@@ -1,6 +1,6 @@
 # ChatGPT Scheduler for Windows
 
-**0.1.3 — desktop UI selector discovery and no-send draft test; Windows build/runtime verification pending.**
+**0.1.4 — multi-pattern no-send composer diagnostic; Windows build/runtime verification pending.**
 
 Native C++20 / MFC document-view application with true overlapping MDI child windows and a dockable project tree. It is an independent utility, not an official ChatGPT or OpenAI product.
 
@@ -10,11 +10,11 @@ Open `ChatGPTScheduler.sln` in Visual Studio 2026 with **Desktop development wit
 
 If using VS 2022, retarget the solution/toolset to v143 after installing its MFC component. C++/WinRT is used only for native Windows JSON parsing; no CLR, C#, .NET, Node, Python or external scripting engine is needed. No JavaScript is injected into the browser. The app uses native WinHTTP and Chromium DevTools Protocol (CDP).
 
-## Experimental desktop app backend (0.1.3)
+## Experimental desktop app backend (0.1.4)
 
 Open the installed ChatGPT Windows app normally, signed in, with its main window restored and companion window closed. Choose **Browser > Inspect ChatGPT app** to capture accessible controls, roles, names and supported patterns without sending anything. The local UTF-8 report is `%LOCALAPPDATA%\ChatGPTScheduler\DesktopAppDiagnostic.txt`; it is replaced per inspection/app job. Review it before sharing because interactive labels may contain private project/chat names. It does not record composer values or transcript text.
 
-V0.1.3 adds the actual desktop Projects and model picker selectors, ProseMirror identification, and verified MSAA default actions for navigation/menu controls only. Unknown names, project/chat titles and raw URL values are redacted; only URL categories are logged. Browser > Inspect app menus (no send) optionally toggles Projects and opens the model picker without selecting a model, producing DesktopAppMenuDiagnostic.txt. Dismiss any menu manually. Browser > Test app composer (no send) is a separately confirmed temporary draft test, producing DesktopAppComposerDiagnostic.txt; it attempts to restore the exact original empty editor, never presses Send, and stops if the editor/draft changes. If cleanup fails, inspect the draft manually. Both logs are in the same local directory as the main diagnostic. Scheduled actions still require exact scoped project and conversation URL identity and exact model/effort verification; no title-only navigation.
+V0.1.3 added the actual desktop Projects and model picker selectors, ProseMirror identification, and verified MSAA default actions for navigation/menu controls only. Unknown names, project/chat titles and raw URL values are redacted; only URL categories are logged. Browser > Inspect app menus (no send) optionally toggles Projects and opens the model picker without selecting a model, producing DesktopAppMenuDiagnostic.txt. Dismiss any menu manually. Browser > Test app composer (no send) is a separately confirmed temporary draft test, producing DesktopAppComposerDiagnostic.txt; it attempts to restore the exact original empty editor, never presses Send, and stops if the editor/draft changes. If cleanup fails, inspect the draft manually. V0.1.4 reads editor Value, Legacy Value and TextPattern, logging HRESULTs, lengths and only short whitespace/format code sequences; actual content is never logged. TextPattern and a unique disabled Send must corroborate emptiness before insertion. The probe logs SetValue outcomes, checks exact readback and restores only the verified test draft. If SetValue is unsupported, no keyboard fallback is attempted. Scheduled submission logic is unchanged. Both logs are in the same local directory as the main diagnostic. Scheduled actions still require exact scoped project and conversation URL identity and exact model/effort verification; no title-only navigation.
 
 V0.1.2 enumerates child HWNDs, requests MSAA client accessibility using the standard API (which sends WM_GETOBJECT), probes IAccessible2 availability, reports raw/control UIA trees and may select a unique visible renderer UIA document when the top-level frame has none. IA2 is diagnostic only; MSAA default actions may be used for validated navigation/menu controls, never Send. The project form uses system-DPI-scaled dimensions and scroll extents for 100–200% desktop scaling.
 

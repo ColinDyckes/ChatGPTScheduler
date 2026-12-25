@@ -25,5 +25,18 @@ int main(){
     assert(std::wstring_view(UrlKind(L"app://private/path"))==L"app-url");
     assert(SafeDiagnosticLabel(L"Select ChatGPT model"));assert(SafeDiagnosticLabel(L"GPT-6.2 Sol Medium"));
     assert(!SafeDiagnosticLabel(L"Private chat title or transcript"));assert(!SafeDiagnosticLabel(L"123456789"));assert(!SafeDiagnosticLabel(L"https://chatgpt.com/c/secret"));
+    // Diagnostic-only composer evidence: never ignore genuine whitespace drafts.
+    const std::wstring sample=L"Scheduler diagnostic draft (not submitted)";
+    assert(ComposerEvidence(L"", L"", L"", L""));
+    assert(ComposerEvidence(L"", {}, L"\r\n", L""));
+    assert(!ComposerEvidence({}, {}, L"\n", L""));
+    assert(!ComposerEvidence(L"", L"", {}, L""));
+    assert(!ComposerEvidence(L" ", L"", L"\n", L""));
+    assert(!ComposerEvidence(L"", L"", L"\n\n", L""));
+    assert(!ComposerEvidence(L"", L"", L"\u200B", L""));
+    assert(ComposerEvidence(sample, {}, sample+L"\n", sample));
+    assert(ComposerEvidence(L"", {}, sample, sample));
+    assert(!ComposerEvidence(sample, L"different", sample, sample));
+    assert(!ComposerEvidence(sample, sample, sample+L" ", sample));
     std::cout<<"core URL and recovery tests passed\n";
 }
