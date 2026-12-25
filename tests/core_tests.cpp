@@ -21,5 +21,9 @@ int main(){
     j.state=JobState::Pending;j.due=99;RecoverJob(j,100);assert(j.state==JobState::Missed);
     j.state=JobState::Pending;j.due=101;RecoverJob(j,100);assert(j.state==JobState::Pending);
     assert(ParseDelay(L"00:05:00")==300);assert(ParseDelay(L"1:02:03")==3723);assert(!ParseDelay(L"00:60:00"));assert(!ParseDelay(L"-1:00:00"));assert(!ParseDelay(L"00:00:00"));assert(!ParseDelay(L"1:2:3junk"));
+    assert(std::wstring_view(UrlKind(c->canonical))==L"scoped-conversation");
+    assert(std::wstring_view(UrlKind(L"app://private/path"))==L"app-url");
+    assert(SafeDiagnosticLabel(L"Select ChatGPT model"));assert(SafeDiagnosticLabel(L"GPT-6.2 Sol Medium"));
+    assert(!SafeDiagnosticLabel(L"Private chat title or transcript"));assert(!SafeDiagnosticLabel(L"123456789"));assert(!SafeDiagnosticLabel(L"https://chatgpt.com/c/secret"));
     std::cout<<"core URL and recovery tests passed\n";
 }

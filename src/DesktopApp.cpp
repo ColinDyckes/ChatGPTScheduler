@@ -30,8 +30,9 @@ struct Apartment {
     ~Apartment(){if(SUCCEEDED(hr))CoUninitialize();}
 };
 struct Log {
-    std::filesystem::path path=LocalDirectory()/L"DesktopAppDiagnostic.txt";
-    std::ofstream out{path,std::ios::binary|std::ios::trunc};
+    std::filesystem::path path;
+    std::ofstream out;
+    explicit Log(const wchar_t* filename=L"DesktopAppDiagnostic.txt"):path(LocalDirectory()/filename),out(path,std::ios::binary|std::ios::trunc){}
     void line(std::wstring s){
         for(auto& c:s)if(c==L'\r'||c==L'\n'||c==L'\t')c=L' ';
         int count=WideCharToMultiByte(CP_UTF8,0,s.data(),static_cast<int>(s.size()),nullptr,0,nullptr,nullptr);
@@ -56,12 +57,47 @@ std::optional<std::wstring> Value(const Element& e){
     }
     return {};
 }
-std::optional<ChatUrl> Url(const Element& e){
-    if(auto v=Value(e))if(auto u=ParseUrl(*v))return u;
+std::optional<std::wstring> LegacyValue(const Element& e){
     if(auto p=Pattern<IUIAutomationLegacyIAccessiblePattern>(e,UIA_LegacyIAccessiblePatternId)){
-        BSTR b=nullptr;if(SUCCEEDED(p->get_CurrentValue(&b)))return ParseUrl(Str(b));SysFreeString(b);
+        BSTR b=nullptr;if(SUCCEEDED(p->get_CurrentValue(&b)))return Str(b);SysFreeString(b);
     }
     return {};
+}
+std::optional<ChatUrl> Url(const Element& e){
+    if(auto v=Value(e))if(auto u=ParseUrl(*v))return u;
+    if(auto v=LegacyValue(e))return ParseUrl(*v);
+    return {};
+}
+std::optional<DWORD> LegacyState(const Element& e){
+    if(auto p=Pattern<IUIAutomationLegacyIAccessiblePattern>(e,UIA_LegacyIAccessiblePatternId)){
+        DWORD state=0;if(SUCCEEDED(p->get_CurrentState(&state)))return state;
+    }
+    return {};
+}
+std::wstring DefaultAction(const Element& e){
+    if(auto p=Pattern<IUIAutomationLegacyIAccessiblePattern>(e,UIA_LegacyIAccessiblePatternId)){
+        BSTR b=nullptr;if(SUCCEEDED(p->get_CurrentDefaultAction(&b)))return Str(b);SysFreeString(b);
+    }
+    return {};
+}
+bool KnownDefault(const std::wstring& s){
+    return _wcsicmp(s.c_str(),L"click")==0||_wcsicmp(s.c_str(),L"press")==0||
+        _wcsicmp(s.c_str(),L"open")==0||_wcsicmp(s.c_str(),L"expand")==0||
+        _wcsicmp(s.c_str(),L"select")==0;
+}
+bool Sidebar(const Element& e){auto c=Class(e);return c.find(L"sidebar-item")!=c.npos||c.find(L"group/folder-row")!=c.npos;}
+std::wstring DiagnosticClass(const Element& e){
+    auto c=Class(e);
+    for(auto name:{L"ProseMirror",L"sidebar-item",L"group/folder-row",L"group/section-toggle",L"Chrome_RenderWidgetHostHWND",L"Chrome_WidgetWin_1",L"ChromeNodeCaptionButton",L"Item-FEWhlK"})
+        if(c.find(name)!=c.npos)return name;
+    return c.empty()?L"(none)":L"(other)";
+}
+void SetComposerValue(const Element& edit,const std::wstring& value){
+    auto pattern=Pattern<IUIAutomationValuePattern>(edit,UIA_ValuePatternId);
+    BOOL ro=TRUE;Check(pattern&&SUCCEEDED(pattern->get_CurrentIsReadOnly(&ro))&&!ro,L"Composer does not support writable UIA Value.");
+    BSTR bstr=SysAllocString(value.c_str());Check(bstr!=nullptr,L"Cannot allocate prompt BSTR.");
+    HRESULT hr=pattern->SetValue(bstr);SysFreeString(bstr);
+    Check(SUCCEEDED(hr),L"Cannot set composer value; inspect draft.");
 }
 bool SameTarget(const ChatUrl& a,const ChatUrl& b){
     // Only scoped URLs prove project membership in this experimental route.
@@ -123,7 +159,9 @@ void MsaaNode(const ComPtr<IAccessible>& a,VARIANT child,int depth,MsaaBudget& b
         std::wstring line=L"MSAA depth="+std::to_wstring(depth)+L" role="+std::to_wstring(r);
         if(ia2)line+=L" IA2";
         // Never retrieve text/edit/document names or values: they can contain chat content.
-        if(InteractiveRole(r)){BSTR b=nullptr;if(SUCCEEDED(a->get_accName(child,&b)))line+=L" name="+Str(b).substr(0,120);else SysFreeString(b);}
+        if(InteractiveRole(r)&&r!=ROLE_SYSTEM_LISTITEM&&r!=ROLE_SYSTEM_OUTLINEITEM){
+            BSTR b=nullptr;if(SUCCEEDED(a->get_accName(child,&b))){auto label=Str(b);line+=L" name="+(SafeDiagnosticLabel(label)?label:L"(redacted)");}else SysFreeString(b);
+        }
         log.line(line);
     }
     if(!self)return;
@@ -211,7 +249,7 @@ struct Desktop {
         }catch(const Failure& f){log.line(f.message);return -1;}
     }
     void DiscoverRenderer(){
-        log.line(L"V0.1.2 renderer probe (read-only accessibility requests).");
+        log.line(L"V0.1.3 renderer probe (read-only accessibility requests).");
         EnumChildWindows(window,EnumAppChild,reinterpret_cast<LPARAM>(&children));
         log.line(L"Child HWNDs: "+std::to_wstring(children.size())+(children.size()>=128?L" (capped)":L""));
         for(auto& c:children){
@@ -263,7 +301,7 @@ struct Desktop {
         if(outerDocs==0&&renderersWithDocs!=1)log.line(L"No unique UIA document found; scheduled route will stop safely.");
     }
     void Dump(){
-        log.line(L"Local diagnostic: interactive labels may include private project/chat names. No composer values or transcript text recorded.");
+        log.line(L"V0.1.3 privacy-filtered diagnostic; unknown labels, addresses and transcript text omitted.");
         auto controls=Scan(root,false);
         bool document=Type(root)==UIA_DocumentControlTypeId;
         for(auto& e:controls)document|=Type(e)==UIA_DocumentControlTypeId;
@@ -274,17 +312,41 @@ struct Desktop {
             if(t!=UIA_ButtonControlTypeId&&t!=UIA_HyperlinkControlTypeId&&t!=UIA_EditControlTypeId&&
                 t!=UIA_DocumentControlTypeId&&t!=UIA_MenuItemControlTypeId&&t!=UIA_ListItemControlTypeId&&
                 t!=UIA_ComboBoxControlTypeId&&t!=UIA_TabItemControlTypeId&&t!=UIA_TreeItemControlTypeId&&
-                t!=UIA_GroupControlTypeId&&t!=UIA_PaneControlTypeId)continue;
+                t!=UIA_GroupControlTypeId&&t!=UIA_PaneControlTypeId&&t!=UIA_MenuControlTypeId&&t!=UIA_RadioButtonControlTypeId&&t!=UIA_CheckBoxControlTypeId)continue;
             std::wstring s=L"type="+std::to_wstring(t)+L" visible="+std::to_wstring(Visible(e))+L" enabled="+std::to_wstring(Enabled(e));
-            s+=L" class="+Class(e).substr(0,100)+L" id="+Id(e).substr(0,120);
-            if(t!=UIA_EditControlTypeId&&t!=UIA_DocumentControlTypeId&&t!=UIA_GroupControlTypeId&&t!=UIA_PaneControlTypeId)
-                s+=L" name="+Name(e).substr(0,120);
+            if(!Visible(e)&&t!=UIA_DocumentControlTypeId)continue;
+            s+=L" class="+DiagnosticClass(e);
+            auto id=Id(e);if(id==L"RootWebArea"||id==L"prompt-textarea")s+=L" id="+id;
+            if(t!=UIA_EditControlTypeId&&t!=UIA_DocumentControlTypeId&&t!=UIA_GroupControlTypeId&&t!=UIA_PaneControlTypeId&&!Sidebar(e)&&DiagnosticClass(e)!=L"Item-FEWhlK"){
+                auto label=Name(e);s+=L" name="+(SafeDiagnosticLabel(label)?label:L"(redacted)");
+            }
+            if(Sidebar(e))s+=L" sidebar-entry";
             if(Pattern<IUIAutomationInvokePattern>(e,UIA_InvokePatternId))s+=L" Invoke";
             if(Pattern<IUIAutomationValuePattern>(e,UIA_ValuePatternId))s+=L" Value";
             if(Pattern<IUIAutomationTextPattern>(e,UIA_TextPatternId))s+=L" Text";
-            if(Pattern<IUIAutomationSelectionItemPattern>(e,UIA_SelectionItemPatternId))s+=L" SelectionItem";
-            if(Pattern<IUIAutomationLegacyIAccessiblePattern>(e,UIA_LegacyIAccessiblePatternId))s+=L" Legacy";
-            if((t==UIA_DocumentControlTypeId||t==UIA_HyperlinkControlTypeId)&&Url(e))s+=L" scoped-or-chat-url-present";
+            if(auto p=Pattern<IUIAutomationSelectionItemPattern>(e,UIA_SelectionItemPatternId)){
+                BOOL selected=FALSE;s+=L" SelectionItem";
+                if(SUCCEEDED(p->get_CurrentIsSelected(&selected)))s+=selected?L" selected":L" not-selected";
+            }
+            if(auto p=Pattern<IUIAutomationExpandCollapsePattern>(e,UIA_ExpandCollapsePatternId)){
+                ExpandCollapseState state{};if(SUCCEEDED(p->get_CurrentExpandCollapseState(&state)))s+=L" ExpandCollapse="+std::to_wstring(static_cast<int>(state));
+            }
+            if(auto state=LegacyState(e)){
+                s+=L" Legacy";
+                if(*state&STATE_SYSTEM_EXPANDED)s+=L" expanded";
+                if(*state&STATE_SYSTEM_COLLAPSED)s+=L" collapsed";
+                if(*state&STATE_SYSTEM_CHECKED)s+=L" checked";
+                if(*state&STATE_SYSTEM_SELECTED)s+=L" selected";
+                if(KnownDefault(DefaultAction(e)))s+=L" default-action";
+            }
+            if(t==UIA_DocumentControlTypeId||t==UIA_HyperlinkControlTypeId||Sidebar(e)){
+                auto v=Value(e),lv=LegacyValue(e);
+                s+=L" value-kind=";s+=UrlKind(v);s+=L" legacy-value-kind=";s+=UrlKind(lv);
+                if(t==UIA_DocumentControlTypeId){
+                    auto route=[&](const std::optional<std::wstring>& value){return value&&(value->find(L"/g/g-p-")!=value->npos||value->find(L"/c/")!=value->npos);};
+                    if(route(v)||route(lv))s+=L" route-marker-present";
+                }
+            }
             log.line(s);
         }
     }
@@ -304,10 +366,64 @@ struct Desktop {
     }
     void Invoke(const Element& e){auto p=Pattern<IUIAutomationInvokePattern>(e,UIA_InvokePatternId);
         Check(p&&SUCCEEDED(p->Invoke()),L"UI Automation Invoke failed.");}
+    void InvokeNavigation(const Element& e){
+        // Only caller-verified navigation/menu controls; no fallback after a failed action.
+        if(auto p=Pattern<IUIAutomationInvokePattern>(e,UIA_InvokePatternId)){Check(SUCCEEDED(p->Invoke()),L"UIA navigation action failed.");return;}
+        auto p=Pattern<IUIAutomationLegacyIAccessiblePattern>(e,UIA_LegacyIAccessiblePatternId);
+        Check(p&&KnownDefault(DefaultAction(e)),L"No verified UIA or MSAA default action.");
+        Check(SUCCEEDED(p->DoDefaultAction()),L"MSAA navigation action failed.");
+    }
+    Element ProjectsButton(){
+        return Unique(Scan(root),[](auto& e){return Type(e)==UIA_ButtonControlTypeId&&Name(e)==L"Projects"&&Class(e).find(L"group/section-toggle")!=std::wstring::npos;});
+    }
+    bool ExpandProjects(bool explicitProbe=false){
+        auto e=ProjectsButton();
+        if(auto p=Pattern<IUIAutomationExpandCollapsePattern>(e,UIA_ExpandCollapsePatternId)){
+            ExpandCollapseState state{};if(SUCCEEDED(p->get_CurrentExpandCollapseState(&state))){
+                if(state==ExpandCollapseState_Expanded)return false;
+                if(state==ExpandCollapseState_Collapsed){Check(SUCCEEDED(p->Expand()),L"Projects expansion failed.");return true;}
+            }
+        }
+        if(auto state=LegacyState(e)){
+            if(*state&STATE_SYSTEM_EXPANDED)return false;
+            if(*state&STATE_SYSTEM_COLLAPSED){InvokeNavigation(e);return true;}
+        }
+        if(explicitProbe){
+            log.line(L"Projects expansion state unavailable; user-requested single toggle for inspection.");
+            InvokeNavigation(e);return true;
+        }
+        log.line(L"Projects expansion state unavailable: no automatic toggle.");return false;
+    }
+    Element ModelPicker(){
+        return Unique(Scan(root),[](auto& e){auto n=Name(e);return Type(e)==UIA_ButtonControlTypeId&&(n==L"Select ChatGPT model"||n.starts_with(L"Select ChatGPT model: "));});
+    }
+    void InspectMenus(){
+        log.line(L"*** Projects section probe (may change sidebar expansion; no task submission).");
+        try{ExpandProjects(true);std::this_thread::sleep_for(500ms);Dump();}catch(const Failure& f){log.line(f.message);}
+        log.line(L"*** Model menu probe (opens menu only; no selection).");
+        try{
+            auto picker=ModelPicker();bool open=false;
+            if(auto state=LegacyState(picker))open=(*state&STATE_SYSTEM_EXPANDED)!=0;
+            if(auto p=Pattern<IUIAutomationExpandCollapsePattern>(picker,UIA_ExpandCollapsePatternId)){
+                ExpandCollapseState state{};if(SUCCEEDED(p->get_CurrentExpandCollapseState(&state)))open=state==ExpandCollapseState_Expanded;
+            }
+            if(!open)InvokeNavigation(picker);
+            std::this_thread::sleep_for(500ms);Dump();
+        }catch(const Failure& f){log.line(f.message);}
+        log.line(L"Inspection ended; any opened menu is left for manual dismissal.");
+    }
     void Navigate(const ChatUrl& target){
         if(Current(target))return;
-        auto link=Unique(Scan(root),[&](auto& e){auto u=Type(e)==UIA_HyperlinkControlTypeId?Url(e):std::optional<ChatUrl>{};return u&&SameTarget(*u,target);});
-        Invoke(link);for(int i=0;i<15;++i){std::this_thread::sleep_for(400ms);if(Current(target))return;}
+        auto findTarget=[&](const auto& all){
+            std::vector<Element> matches;
+            for(auto& e:all)if(Visible(e)&&Enabled(e)&&(Type(e)==UIA_HyperlinkControlTypeId||(Type(e)==UIA_ButtonControlTypeId&&Sidebar(e))))
+                if(auto u=Url(e);u&&SameTarget(*u,target))matches.push_back(e);
+            return matches;
+        };
+        auto matches=findTarget(Scan(root));
+        if(matches.empty()){try{if(ExpandProjects()){std::this_thread::sleep_for(500ms);matches=findTarget(Scan(root));}}catch(const Failure& f){log.line(f.message);}}
+        Check(matches.size()==1,L"No unique accessible scoped conversation/project link; identity not verified.");
+        InvokeNavigation(matches[0]);for(int i=0;i<15;++i){std::this_thread::sleep_for(400ms);if(Current(target))return;}
         throw Failure{L"Cannot verify current app document URL after navigation."};
     }
     Element MainContent(){
@@ -324,26 +440,61 @@ struct Desktop {
     }
     bool Selected(const std::wstring& label,const std::wstring& choice){
         int count=0;for(auto& e:Scan(root))if(Type(e)==UIA_ButtonControlTypeId&&Visible(e)){
-            auto n=Name(e);if(n==label+L": "+choice||n==label+L", current "+choice)++count;
+            auto n=Name(e);if(n==label+L": "+choice||n==label+L", current "+choice||(label==L"Model selector"&&(n==L"Select ChatGPT model: "+choice||n==L"Select ChatGPT model, current "+choice)))++count;
         }
         return count==1;
     }
     void Choose(const std::wstring& label,const std::wstring& choice){
         if(Selected(label,choice))return;
-        auto picker=Unique(Scan(root),[&](auto& e){auto n=Name(e);return Type(e)==UIA_ButtonControlTypeId&&(n==label||n.starts_with(label+L": ")||n.starts_with(label+L", current "));});
-        Invoke(picker);std::this_thread::sleep_for(400ms);
-        auto option=Unique(Scan(root),[&](auto& e){auto t=Type(e);return (t==UIA_MenuItemControlTypeId||t==UIA_ListItemControlTypeId||t==UIA_RadioButtonControlTypeId)&&Name(e)==choice;});
-        Invoke(option);std::this_thread::sleep_for(400ms);
+        auto picker=Unique(Scan(root),[&](auto& e){auto n=Name(e);return Type(e)==UIA_ButtonControlTypeId&&(n==label||n.starts_with(label+L": ")||n.starts_with(label+L", current ")||(label==L"Model selector"&&(n==L"Select ChatGPT model"||n.starts_with(L"Select ChatGPT model: "))));});
+        InvokeNavigation(picker);std::this_thread::sleep_for(400ms);
+        auto option=Unique(Scan(root),[&](auto& e){auto t=Type(e);return (t==UIA_MenuItemControlTypeId||t==UIA_RadioButtonControlTypeId)&&Name(e)==choice;});
+        InvokeNavigation(option);std::this_thread::sleep_for(400ms);
         Check(Selected(label,choice),L"Cannot verify selected model or reasoning effort.");
     }
-    Element Composer(){return Unique(Scan(root),[](auto& e){auto n=Name(e);return Type(e)==UIA_EditControlTypeId&&(n==L"Message ChatGPT"||n==L"Ask anything"||Id(e)==L"prompt-textarea");});}
+    Element Composer(){return Unique(Scan(root),[](auto& e){auto n=Name(e);return Type(e)==UIA_EditControlTypeId&&(n==L"Message ChatGPT"||n==L"Ask anything"||Id(e)==L"prompt-textarea"||Class(e)==L"ProseMirror");});}
+    void TestComposer(){
+        static const std::wstring sample=L"Scheduler diagnostic draft (not submitted)";
+        auto edit=Composer();auto initial=Value(edit);
+        Check(initial&&initial->empty(),L"Composer not verifiably empty; no diagnostic draft inserted.");
+        bool setOk=false;
+        try{SetComposerValue(edit,sample);setOk=true;}catch(const Failure& f){log.line(f.message);}
+        auto after=Composer();BOOL same=FALSE;
+        Check(SUCCEEDED(automation->CompareElements(edit.Get(),after.Get(),&same))&&same,L"Composer changed: inspect any diagnostic draft manually.");
+        auto readback=Value(after);
+        if(readback&&readback->empty()){
+            throw Failure{L"UIA insertion not observed; composer remains empty."};
+        }
+        Check(readback&&*readback==sample,L"Unexpected composer value; not overwritten; inspect draft manually.");
+        log.line(L"Exact diagnostic draft readback verified.");
+        try{
+            int sendEnabled=0;
+            for(auto& e:Scan(root))if(Visible(e)&&Enabled(e)&&Type(e)==UIA_ButtonControlTypeId){
+                auto n=Name(e);if(n==L"Send"||n==L"Send message"||n==L"Send prompt")++sendEnabled;
+            }
+            log.line(L"Enabled Send controls with diagnostic draft: "+std::to_wstring(sendEnabled)+L" (not invoked).");
+        }catch(const Failure& f){log.line(f.message);}
+        // No Send invocation. Restore only the original empty editor with exact test content.
+        auto current=Composer();same=FALSE;
+        Check(SUCCEEDED(automation->CompareElements(edit.Get(),current.Get(),&same))&&same,L"Composer changed before cleanup; inspect draft manually.");
+        auto beforeClear=Value(current);
+        Check(beforeClear&&*beforeClear==sample,L"Draft changed during test; not overwritten.");
+        SetComposerValue(current,L"");
+        auto restored=Composer();same=FALSE;
+        Check(SUCCEEDED(automation->CompareElements(edit.Get(),restored.Get(),&same))&&same,L"Composer changed during cleanup; inspect draft manually.");
+        auto cleared=Value(restored);
+        Check(cleared&&cleared->empty(),L"Could not verify restored empty editor; inspect draft manually.");
+        log.line(L"Empty composer restored. No Send attempted.");
+        Check(setOk,L"SetValue reported failure despite observed draft; verify provider behavior.");
+    }
+
 };
 }
-bool InspectDesktopApp(std::wstring& message){
+bool InspectDesktopApp(std::wstring& message,bool menus,bool composer){
     try{
         Apartment a;Check(SUCCEEDED(a.hr),L"COM initialization failed.");
-        Log log;Check(log.out.good(),L"Cannot open diagnostic file.");
-        bool ok=true;try{Desktop d(log);d.Dump();message=L"Read-only UIA inspection completed.\n"; }
+        Log log(composer?L"DesktopAppComposerDiagnostic.txt":menus?L"DesktopAppMenuDiagnostic.txt":L"DesktopAppDiagnostic.txt");Check(log.out.good(),L"Cannot open diagnostic file.");
+        bool ok=true;try{Desktop d(log);d.Dump();if(menus)d.InspectMenus();if(composer)d.TestComposer();message=composer?L"Composer test completed; empty draft restored, nothing sent.\n":menus?L"Menu inspection completed; dismiss open menus manually.\n":L"Read-only UIA inspection completed.\n"; }
         catch(const Failure& f){ok=false;log.line(f.message);message=f.message;message+=L"\n";}
         message+=log.path.wstring();return ok;
     }catch(...){message=L"Could not produce UI Automation diagnostic.";return false;}
@@ -364,13 +515,7 @@ Result RunDesktopJob(const Job& job){
             Check(d.Current(target),L"App conversation changed before editing.");
             auto edit=d.Composer();auto old=Value(edit);
             Check(old&&old->empty(),L"Cannot verify empty app composer; no draft changed.");
-            auto pattern=Pattern<IUIAutomationValuePattern>(edit,UIA_ValuePatternId);
-            BOOL ro=TRUE;Check(pattern&&SUCCEEDED(pattern->get_CurrentIsReadOnly(&ro))&&!ro,L"Composer does not support writable UIA Value.");
-            BSTR bstr=SysAllocString(job.task.prompt.c_str());
-            Check(bstr!=nullptr,L"Cannot allocate prompt BSTR.");
-            HRESULT setHr=pattern->SetValue(bstr);
-            SysFreeString(bstr);
-            Check(SUCCEEDED(setHr),L"Cannot insert prompt; inspect draft.");
+            SetComposerValue(edit,job.task.prompt);
             auto entered=Value(d.Composer());Check(entered&&*entered==job.task.prompt,L"App draft not verified; left unsent.");
             auto send=d.Unique(d.Scan(d.root),[](auto& e){auto n=Name(e);return Type(e)==UIA_ButtonControlTypeId&&(n==L"Send prompt"||n==L"Send message"||n==L"Send");});
             auto invoke=Pattern<IUIAutomationInvokePattern>(send,UIA_InvokePatternId);

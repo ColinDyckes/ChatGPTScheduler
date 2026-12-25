@@ -76,6 +76,42 @@ inline bool SameProject(const ChatUrl& a,const ChatUrl& b) {
     };
     return !a.project.empty() && !b.project.empty() && key(a.project)==key(b.project);
 }
+// Only diagnostic categories are exported, never the actual document address.
+inline const wchar_t* UrlKind(const std::optional<std::wstring>& value) {
+    if(!value)return L"unavailable";
+    if(value->empty())return L"empty";
+    if(auto u=ParseUrl(*value))return u->project.empty()?L"unscoped-conversation":u->conversation.empty()?L"project-page":L"scoped-conversation";
+    if(value->starts_with(L"https://chatgpt.com/"))return L"chatgpt-other-path";
+    if(value->starts_with(L"https://")||value->starts_with(L"http://"))return L"other-http-url";
+    if(value->starts_with(L"file:"))return L"file-url";
+    if(value->starts_with(L"app:")||value->starts_with(L"chatgpt:"))return L"app-url";
+    if(value->starts_with(L"/")||value->starts_with(L"#"))return L"relative-route";
+    return L"other-noncanonical-value";
+}
+// Never include arbitrary titles, transcript list items or user text in logs.
+inline bool SafeDiagnosticLabel(std::wstring_view name) {
+    constexpr std::wstring_view labels[]={L"Projects",L"Recents",L"Select ChatGPT model",L"Model selector",L"Reasoning effort",
+        L"Send",L"Send message",L"Send prompt",L"ChatGPT",L"Codex",L"Show more",L"New project",L"New chat",
+        L"Close sidebar",L"Open sidebar",L"Expand sidebar",L"Minimize",L"Maximize",L"Close",L"Auto",L"Instant",
+        L"Thinking",L"Pro",L"Fast",L"Standard",L"Extended",L"Low",L"Medium",L"High",L"Extra High",L"Light",L"Lite",
+        L"Sol",L"Luna",L"Astra",L"Configure",L"More models",L"Reasoning",L"Select reasoning effort",L"Chat",L"Work"};
+    for(auto s:labels)if(name==s)return true;
+    if(name.empty()||name.size()>64)return false;
+    // Model labels may combine a numeric GPT version, named family and effort.
+    bool family=false,version=false,gpt=false;
+    while(!name.empty()){
+        auto at=name.find(L' ');auto token=name.substr(0,at);
+        bool numeric=false;auto n=token;if(n.starts_with(L"GPT-")){gpt=true;n.remove_prefix(4);}
+        if(!n.empty()&&n.size()<=8&&n.front()>=L'0'&&n.front()<=L'9')numeric=std::all_of(n.begin(),n.end(),[](wchar_t c){return (c>=L'0'&&c<=L'9')||c==L'.';});
+        if(numeric)version=true;
+        else if(token==L"Sol"||token==L"Luna"||token==L"Astra")family=true;
+        else if(token==L"GPT")gpt=true;
+        else if(token!=L"GPT"&&token!=L"Instant"&&token!=L"Thinking"&&token!=L"Pro"&&token!=L"Work"&&token!=L"Light"&&token!=L"Lite"&&token!=L"Low"&&token!=L"Medium"&&token!=L"High"&&token!=L"Extra"&&token!=L"Fast"&&token!=L"Standard"&&token!=L"Extended")return false;
+        if(at==name.npos)break;
+        name.remove_prefix(at+1);
+    }
+    return family||(gpt&&version);
+}
 inline bool ValidJob(const Job& job) {
     auto p=ParseUrl(job.projectUrl);
     if(!p || p->project.empty() || !p->conversation.empty() || job.task.prompt.empty() ||
