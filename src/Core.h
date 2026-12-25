@@ -41,10 +41,16 @@ struct ChatUrl {
 inline bool ComposerEvidence(const std::optional<std::wstring>& value,
                              const std::optional<std::wstring>& legacy,
                              const std::optional<std::wstring>& text,
-                             std::wstring_view expected) {
+                             std::wstring_view expected, bool proseMirror=false) {
     if (!text) return false;
+    // Confirmed in the installed app: all three interfaces expose a single
+    // structural LF when the explicitly confirmed ProseMirror editor is empty.
+    // Caller must also verify one disabled Send before touching the editor.
+    if (proseMirror && expected.empty() && value && legacy &&
+        *value == L"\n" && *legacy == L"\n" && *text == L"\n") return true;
     const auto compatible = [&](const auto& reading) {
-        return !reading || reading->empty() || *reading == expected;
+        return !reading || reading->empty() || *reading == expected ||
+            (proseMirror && !expected.empty() && *reading == std::wstring(expected)+L"\n");
     };
     if (!compatible(value) || !compatible(legacy)) return false;
     if (*text == expected) return true;

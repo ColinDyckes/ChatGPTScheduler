@@ -103,7 +103,8 @@ void SetComposerValue(const Element& edit,const std::wstring& value){
 // is unavailable, not an empty value. Log no actual non-whitespace content.
 struct ComposerReads {
     std::optional<std::wstring> value, legacy, text;
-    bool Is(std::wstring_view expected) const {return ComposerEvidence(value,legacy,text,expected);}
+    bool proseMirror=false;
+    bool Is(std::wstring_view expected) const {return ComposerEvidence(value,legacy,text,expected,proseMirror);}
 };
 std::wstring HexCode(unsigned n){
     std::wstring result(n>0xffff?8:4,L'0');
@@ -127,6 +128,8 @@ void ReportReading(Log& log,const wchar_t* label,HRESULT hr,BSTR b,std::optional
 ComposerReads ReadComposer(const Element& edit,Log& log,const wchar_t* phase){
     log.line(std::wstring(L"*** Composer ")+phase);
     ComposerReads r;
+    r.proseMirror=Class(edit).find(L"ProseMirror")!=std::wstring::npos;
+    log.line(r.proseMirror?L"Editor class: ProseMirror":L"Editor class: other");
     BSTR b=nullptr;
     auto p=Pattern<IUIAutomationValuePattern>(edit,UIA_ValuePatternId);
     HRESULT hr=p?p->get_CurrentValue(&b):E_NOINTERFACE;
@@ -146,6 +149,8 @@ ComposerReads ReadComposer(const Element& edit,Log& log,const wchar_t* phase){
     hr=SUCCEEDED(hr)&&range?range->GetText(4096,&b):FAILED(hr)?hr:E_FAIL;
     ReportReading(log,L"Text GetText (maximum 4096)",hr,b,r.text);
     if(r.text&&r.text->size()>=4096){r.text.reset();log.line(L"Text read capped; not usable for verification.");}
+    if(r.proseMirror&&r.value&&r.legacy&&r.text&&*r.value==L"\n"&&*r.legacy==L"\n"&&*r.text==L"\n")
+        log.line(L"All three interfaces agree on the single-LF ProseMirror empty signature.");
     return r;
 }
 HRESULT DiagnosticSetValue(const Element& edit,const std::wstring& value,Log& log){
@@ -309,7 +314,7 @@ struct Desktop {
         }catch(const Failure& f){log.line(f.message);return -1;}
     }
     void DiscoverRenderer(){
-        log.line(L"V0.1.4 renderer probe (read-only accessibility requests).");
+        log.line(L"V0.1.5 renderer probe (read-only accessibility requests).");
         EnumChildWindows(window,EnumAppChild,reinterpret_cast<LPARAM>(&children));
         log.line(L"Child HWNDs: "+std::to_wstring(children.size())+(children.size()>=128?L" (capped)":L""));
         for(auto& c:children){
@@ -361,7 +366,7 @@ struct Desktop {
         if(outerDocs==0&&renderersWithDocs!=1)log.line(L"No unique UIA document found; scheduled route will stop safely.");
     }
     void Dump(){
-        log.line(L"V0.1.4 privacy-filtered diagnostic; unknown labels, addresses and transcript text omitted.");
+        log.line(L"V0.1.5 privacy-filtered diagnostic; unknown labels, addresses and transcript text omitted.");
         auto controls=Scan(root,false);
         bool document=Type(root)==UIA_DocumentControlTypeId;
         for(auto& e:controls)document|=Type(e)==UIA_DocumentControlTypeId;

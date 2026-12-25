@@ -28,6 +28,14 @@ int main(){
     // Diagnostic-only composer evidence: never ignore genuine whitespace drafts.
     const std::wstring sample=L"Scheduler diagnostic draft (not submitted)";
     assert(ComposerEvidence(L"", L"", L"", L""));
+    // V0.1.4 device: all three providers return exactly one LF on an empty editor.
+    assert(ComposerEvidence(L"\n", L"\n", L"\n", L"", true));
+    assert(!ComposerEvidence(L"\n", L"\n", L"\n", L"", false));
+    assert(!ComposerEvidence(L"\n", {}, L"\n", L"", true));
+    assert(!ComposerEvidence(L"\n", L"\n", L"\n\n", L"", true));
+    assert(!ComposerEvidence(L"\n", L"x", L"\n", L"", true));
+    assert(ComposerEvidence(sample+L"\n", sample+L"\n", sample+L"\n", sample, true));
+    assert(!ComposerEvidence(sample+L"\n\n",sample+L"\n",sample+L"\n",sample, true));
     assert(ComposerEvidence(L"", {}, L"\r\n", L""));
     assert(!ComposerEvidence({}, {}, L"\n", L""));
     assert(!ComposerEvidence(L"", L"", {}, L""));
