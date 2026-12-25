@@ -1,0 +1,129 @@
+#include "resource.h"
+#include <afxres.h>
+#pragma code_page(65001)
+
+IDR_MAINFRAME MENU
+BEGIN
+ POPUP "&File"
+ BEGIN
+  MENUITEM "&New project\tCtrl+N", ID_PROJECT_NEW
+  MENUITEM "&Import project names...", ID_PROJECT_IMPORT
+  MENUITEM SEPARATOR
+  MENUITEM "E&xit", ID_APP_EXIT
+ END
+ POPUP "&Browser"
+ BEGIN
+  MENUITEM "Open isolated &Edge", ID_BROWSER_LOGIN_EDGE
+  MENUITEM "Open isolated &Chrome", ID_BROWSER_LOGIN_CHROME
+ END
+ POPUP "&View"
+ BEGIN
+  MENUITEM "&Projects", ID_VIEW_PROJECTS
+ END
+ POPUP "&Help"
+ BEGIN
+  MENUITEM "&About", ID_APP_ABOUT_CUSTOM
+ END
+END
+
+IDR_PROJECTTYPE MENU
+BEGIN
+ POPUP "&File"
+ BEGIN
+  MENUITEM "&New project\tCtrl+N", ID_PROJECT_NEW
+  MENUITEM "&Import project names...", ID_PROJECT_IMPORT
+  MENUITEM "&Save project\tCtrl+S", ID_PROJECT_SAVE
+  MENUITEM "&Close window", ID_FILE_CLOSE
+  MENUITEM SEPARATOR
+  MENUITEM "E&xit", ID_APP_EXIT
+ END
+ POPUP "&Project"
+ BEGIN
+  MENUITEM "Save project", ID_PROJECT_SAVE
+  MENUITEM "Open target in browser", ID_PROJECT_OPEN_BROWSER
+ END
+ POPUP "&Task"
+ BEGIN
+  MENUITEM "&New task", ID_TASK_NEW
+  MENUITEM "&Save task", ID_TASK_SAVE
+  MENUITEM "&Delete task", ID_TASK_DELETE
+ END
+ POPUP "&Schedule"
+ BEGIN
+  MENUITEM "Submit now", ID_TASK_SUBMIT
+  MENUITEM "Schedule...", ID_TASK_SCHEDULE
+  MENUITEM "Cancel selected pending job", ID_TASK_CANCEL
+ END
+ POPUP "&Browser"
+ BEGIN
+  MENUITEM "Open isolated &Edge", ID_BROWSER_LOGIN_EDGE
+  MENUITEM "Open isolated &Chrome", ID_BROWSER_LOGIN_CHROME
+ END
+ POPUP "&View"
+ BEGIN
+  MENUITEM "&Projects", ID_VIEW_PROJECTS
+ END
+ POPUP "&Window"
+ BEGIN
+  MENUITEM "&Cascade", ID_WINDOW_CASCADE
+  MENUITEM "Tile &horizontal", ID_WINDOW_TILE_HORZ
+  MENUITEM "Tile &vertical", ID_WINDOW_TILE_VERT
+  MENUITEM "Arrange &icons", ID_WINDOW_ARRANGE
+ END
+ POPUP "&Help"
+ BEGIN
+  MENUITEM "&About", ID_APP_ABOUT_CUSTOM
+ END
+END
+
+IDR_MAINFRAME ACCELERATORS
+BEGIN
+ "N", ID_PROJECT_NEW, VIRTKEY, CONTROL
+ "S", ID_PROJECT_SAVE, VIRTKEY, CONTROL
+END
+IDR_PROJECTTYPE ACCELERATORS
+BEGIN
+ "N", ID_PROJECT_NEW, VIRTKEY, CONTROL
+ "S", ID_PROJECT_SAVE, VIRTKEY, CONTROL
+END
+
+STRINGTABLE
+BEGIN
+ IDR_MAINFRAME "ChatGPT Scheduler"
+ IDR_PROJECTTYPE "Project\nProject\nProject\nProject\n\nScheduler.Project\nScheduler Project"
+ ID_PROJECT_NEW "Create a new project\nNew"
+ ID_PROJECT_SAVE "Save project configuration locally\nSave"
+ ID_PROJECT_OPEN_BROWSER "Open the selected target in the isolated browser\nOpen"
+ ID_TASK_SAVE "Save task locally\nSave task"
+ ID_TASK_SUBMIT "Queue execution now\nSubmit now"
+ ID_TASK_SCHEDULE "Queue a one-shot execution\nSchedule"
+ ID_TASK_CANCEL "Cancel selected pending job\nCancel"
+END
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION 0,1,0,0
+ PRODUCTVERSION 0,1,0,0
+ FILEFLAGSMASK VS_FFI_FILEFLAGSMASK
+#ifdef _DEBUG
+ FILEFLAGS VS_FF_DEBUG
+#else
+ FILEFLAGS 0x0L
+#endif
+ FILEOS VOS_NT_WINDOWS32
+ FILETYPE VFT_APP
+ BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+   BLOCK "040904b0"
+   BEGIN
+    VALUE "FileDescription", "ChatGPT Scheduler"
+    VALUE "FileVersion", "0.1.0"
+    VALUE "ProductName", "ChatGPT Scheduler"
+    VALUE "ProductVersion", "0.1.0"
+   END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+   VALUE "Translation", 0x0409, 1200
+  END
+ END

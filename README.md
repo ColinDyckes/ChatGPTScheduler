@@ -1,0 +1,44 @@
+# ChatGPT Scheduler for Windows
+
+**0.1.0 — initial source candidate, not yet built or tested on Windows.**
+
+Native C++20 / MFC document-view application with true overlapping MDI child windows and a dockable project tree. It is an independent utility, not an official ChatGPT or OpenAI product.
+
+## Build
+
+Open `ChatGPTScheduler.sln` in Visual Studio 2026 with **Desktop development with C++**, MSVC **v145**, C++ MFC (x64), and the Windows SDK including C++/WinRT headers installed. Select **x64 Debug** or **x64 Release** and Build Solution.
+
+If using VS 2022, retarget the solution/toolset to v143 after installing its MFC component. C++/WinRT is used only for native Windows JSON parsing; no CLR, C#, .NET, Node, Python or external scripting engine is needed. No JavaScript is injected into the browser. The app uses native WinHTTP and Chromium DevTools Protocol (CDP).
+
+## First test
+
+1. Create projects with **File > New project**, or **File > Import project names...** from a private UTF-8 text file containing one project name per line.
+2. Copy the intended project's URL from ChatGPT in your browser into **Project URL**, and optionally a specific chat URL into **Conversation URL**. Save the project. Avoid copying shared/public chat links.
+3. Choose Edge or Chrome. Use the Browser menu to open the application's dedicated browser instance. Sign in normally in that window. The browser retains its own session; the scheduler does not ask for or extract credentials.
+4. Verify the browser uses the dedicated user data directory in `edge://version` or `chrome://version`. Normal personal browser profiles are never accessed or terminated by this utility.
+5. Select a specific existing project conversation for the initial test. Use the default read-only project-status command. Select the exact model and reasoning label available on your account. Save the task if desired.
+6. Submit now or set a short delay. The job list reports Pending, Running, Submitted, Stopped, Uncertain, Cancelled or Missed. Double-click a job to see its status and due time. Verify the result in the actual ChatGPT conversation on another device.
+7. Test the experimental latest mode only after checking that the project page lists conversations newest-first. This version defines latest as the **top displayed project conversation**; it does not infer chronological order from hidden or private data. It searches only the project's main content, not the global sidebar. Specific chats must also appear as a link on that project page; otherwise execution stops. If these checks do not match your UI, the app fails closed.
+
+## Explicit fail-closed limitations
+
+The ChatGPT web interface can change independently of this application. The first live test may stop because model/effort picker accessibility labels, composer, send control, or project links differ from the known candidate selectors. A stopped job is not automatically retried. The first test should have a harmless prompt. If a draft was inserted before later verification fails, it is left unsent in the dedicated browser. If submission was attempted but confirmation is unavailable, the job is Uncertain; inspect the actual conversation and never assume it is safe to retry.
+
+The browser automation verifies the selected project, visible conversation membership, model and reasoning, empty composer, exact inserted prompt, send button identity and hit-tested click before submission. After-click confirmation checks for a new user message, not assistant response completion. No account/usage/approval limitations are bypassed.
+
+One-shot pending jobs are persisted. Runs are serialized. An interrupted Running marker becomes Uncertain on restart. A pending job whose due time passed while the application was closed becomes Missed rather than running unexpectedly. Cancellation applies only to Pending tasks. The MiniPC must be awake and the scheduler running; locked desktop operation and sleep/wake behaviour need testing.
+
+## Privacy
+
+All settings, task prompts, job snapshots and execution state are local:
+- `%LOCALAPPDATA%\ChatGPTScheduler\state.dat`
+- `%LOCALAPPDATA%\ChatGPTScheduler\EdgeProfile`
+- `%LOCALAPPDATA%\ChatGPTScheduler\ChromeProfile`
+
+There are no real project names, account identifiers, URLs, tokens, credentials, browser data or user logs checked into this repository. Do not commit those items. The isolated browser directories contain the browser's own sensitive session data and must remain private. CDP is loopback-only; it grants powerful access to the dedicated browser for local processes. Use it only on a trusted PC and close that dedicated browser manually when not needed. The app never enumerates, closes, kills, or copies your normal browser sessions.
+
+## Validation
+
+The portable URL validation, delay parsing and recovery tests are in `tests/core_tests.cpp`. Run with any C++20 compiler (e.g. `g++ -std=c++20 tests/core_tests.cpp -o core_tests && ./core_tests`, or `cl /std:c++20 /EHsc tests\core_tests.cpp` from a Visual Studio developer command prompt). Windows build, MFC layout, persistence and live browser operation are not yet verified.
+
+The original source is MIT licensed. The Microsoft MFC/SDK runtime and installed browsers remain subject to their respective terms.

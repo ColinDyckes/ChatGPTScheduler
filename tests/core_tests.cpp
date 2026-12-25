@@ -1,0 +1,22 @@
+#include "../src/Core.h"
+#include <cassert>
+#include <iostream>
+using namespace scheduler;
+int main(){
+    const auto p=ParseUrl(L"https://chatgpt.com/g/g-p-0123456789abcdef0123456789abcdef-example/project");
+    const auto c=ParseUrl(L"https://chatgpt.com/g/g-p-0123456789abcdef0123456789abcdef-new/c/abc");
+    assert(p&&c&&SameProject(*p,*c));
+    assert(!ParseUrl(L"https://chatgpt.com.evil/g/g-p-abc/project"));
+    assert(!ParseUrl(L"https://chatgpt.com/g/g-p-abc/../c/abc"));
+    assert(!ParseUrl(L"http://chatgpt.com/g/g-p-abc/project"));
+    assert(!ParseUrl(L"https://chatgpt.com/g/g-p-abc/c/abc%2Fdef"));
+    Job j{};j.projectUrl=p->canonical;j.chatUrl=c->canonical;j.latest=false;
+    assert(ValidJob(j));j.chatUrl=L"https://chatgpt.com/g/g-p-other/c/abc"; assert(!ValidJob(j));
+    j.chatUrl=L"https://chatgpt.com/c/abc";assert(ValidJob(j));
+    j.task.prompt.clear();assert(!ValidJob(j));
+    j.state=JobState::Running;RecoverJob(j,100);assert(j.state==JobState::Uncertain);
+    j.state=JobState::Pending;j.due=99;RecoverJob(j,100);assert(j.state==JobState::Missed);
+    j.state=JobState::Pending;j.due=101;RecoverJob(j,100);assert(j.state==JobState::Pending);
+    assert(ParseDelay(L"00:05:00")==300);assert(ParseDelay(L"1:02:03")==3723);assert(!ParseDelay(L"00:60:00"));assert(!ParseDelay(L"-1:00:00"));assert(!ParseDelay(L"00:00:00"));assert(!ParseDelay(L"1:2:3junk"));
+    std::cout<<"core URL and recovery tests passed\n";
+}

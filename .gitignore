@@ -1,0 +1,27 @@
+# Visual Studio
+.vs/
+*.user
+*.suo
+*.VC.db
+*.VC.opendb
+ipch/
+bin/
+obj/
+x64/
+Debug/
+Release/
+*.exe
+*.dll
+*.pdb
+*.obj
+*.ilk
+# Local application data, private configuration, session data and logs
+state.dat
+state.dat.tmp
+EdgeProfile/
+ChromeProfile/
+DevToolsActivePort
+*.local.*
+*.private.*
+InitialProjects.txt
+*.log

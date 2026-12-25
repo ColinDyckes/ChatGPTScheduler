@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup>
+    <Filter Include="Source Files"><UniqueIdentifier>{997E7BBC-461A-4D1B-BBFB-85A7A81CCF3E}</UniqueIdentifier></Filter>
+    <Filter Include="Header Files"><UniqueIdentifier>{92F8EE6A-DCD4-466C-A0AB-F77F4B730D21}</UniqueIdentifier></Filter>
+    <Filter Include="Resource Files"><UniqueIdentifier>{C0914D14-6E7B-476A-AF1B-70A7514A3D32}</UniqueIdentifier></Filter>
+    <Filter Include="Tests"><UniqueIdentifier>{233F7F5E-E340-4D50-9F00-7BB998A01586}</UniqueIdentifier></Filter>
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="src\App.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="src\Browser.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="src\Store.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClInclude Include="src\Browser.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="src\Core.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="src\Store.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="src\resource.h"><Filter>Header Files</Filter></ClInclude>
+    <ResourceCompile Include="src\Scheduler.rc"><Filter>Resource Files</Filter></ResourceCompile>
+    <None Include="tests\core_tests.cpp"><Filter>Tests</Filter></None>
+    <None Include="README.md" />
+  </ItemGroup>
+</Project>
