@@ -5,7 +5,9 @@
 #include <shlobj.h>
 #include <winhttp.h>
 #include <winrt/base.h>
+#include <winrt/Windows.Foundation.Collections.h>
 #include <winrt/Windows.Data.Json.h>
+#include "DesktopApp.h"
 #include "Browser.h"
 #include <fstream>
 #include <chrono>
@@ -278,6 +280,7 @@ std::filesystem::path LocalDirectory(){
     std::filesystem::path d(p);CoTaskMemFree(p);d/=L"ChatGPTScheduler";std::filesystem::create_directories(d);return d;
 }
 bool OpenBrowser(Browser kind,const std::wstring& url,std::wstring& error){
+    if(kind==Browser::DesktopApp){error=L"Open ChatGPT Windows app manually, then use Browser > Inspect ChatGPT app.";return false;}
     try{
         auto parsed=ParseUrl(url);
         Check(url==L"https://chatgpt.com/"||parsed.has_value(),L"Only verified ChatGPT project/conversation URLs are allowed.");
@@ -285,6 +288,7 @@ bool OpenBrowser(Browser kind,const std::wstring& url,std::wstring& error){
     }catch(const Failure& f){error=f.message;}catch(...){error=L"Browser launch failed.";}return false;
 }
 Result RunJob(const Job& job){
+    if(job.browser==Browser::DesktopApp)return RunDesktopJob(job);
     bool clickStarted=false;
     try{
         winrt::init_apartment(winrt::apartment_type::multi_threaded);

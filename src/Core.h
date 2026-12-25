@@ -7,7 +7,7 @@
 #include <algorithm>
 
 namespace scheduler {
-enum class Browser : int { Edge, Chrome };
+enum class Browser : int { Edge, Chrome, DesktopApp };
 enum class JobState : int { Pending, Running, Submitted, Failed, Uncertain, Cancelled, Missed };
 struct Task {
     std::wstring name = L"Project status", prompt = L"Please summarise the outstanding developments.";
@@ -83,7 +83,7 @@ inline bool ValidJob(const Job& job) {
     if(job.latest) return true;
     auto c=ParseUrl(job.chatUrl);
     // Unscoped links are permitted only after a visible project-page membership check.
-    return c && !c->conversation.empty() && (c->project.empty()||SameProject(*p,*c));
+    return c && !c->conversation.empty() && (c->project.empty()?job.browser!=Browser::DesktopApp:SameProject(*p,*c));
 }
 inline std::optional<int64_t> ParseDelay(std::wstring_view text){
     int n[3]{},part=0,digits=0;for(wchar_t c:text){

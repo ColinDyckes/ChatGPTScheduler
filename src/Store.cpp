@@ -8,7 +8,7 @@ std::wstring Get(CArchive& a){CString s;a>>s;if(s.GetLength()>100000)AfxThrowArc
 DWORD Count(CArchive& a,DWORD limit){DWORD n{};a>>n;if(n>limit)AfxThrowArchiveException(CArchiveException::badSchema);return n;}
 void SaveTask(CArchive&a,const Task&t){Put(a,t.name);Put(a,t.prompt);Put(a,t.model);Put(a,t.effort);}
 Task LoadTask(CArchive&a){Task t;t.name=Get(a);t.prompt=Get(a);t.model=Get(a);t.effort=Get(a);return t;}
-Browser LoadBrowser(CArchive&a){DWORD b=Count(a,1);return static_cast<Browser>(b);}
+Browser LoadBrowser(CArchive&a){DWORD b=Count(a,2);return static_cast<Browser>(b);}
 }
 Project* Store::Find(uint64_t id){for(auto& p:projects)if(p.id==id)return &p;return nullptr;}
 bool Store::Load(const std::filesystem::path& path,std::wstring& error){

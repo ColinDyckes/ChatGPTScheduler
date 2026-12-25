@@ -13,6 +13,9 @@ int main(){
     Job j{};j.projectUrl=p->canonical;j.chatUrl=c->canonical;j.latest=false;
     assert(ValidJob(j));j.chatUrl=L"https://chatgpt.com/g/g-p-other/c/abc"; assert(!ValidJob(j));
     j.chatUrl=L"https://chatgpt.com/c/abc";assert(ValidJob(j));
+    static_assert(static_cast<int>(Browser::Edge)==0 && static_cast<int>(Browser::Chrome)==1 && static_cast<int>(Browser::DesktopApp)==2);
+    j.browser=Browser::DesktopApp;assert(!ValidJob(j));j.chatUrl=c->canonical;assert(ValidJob(j));
+    j.latest=true;assert(ValidJob(j));j.latest=false;
     j.task.prompt.clear();assert(!ValidJob(j));
     j.state=JobState::Running;RecoverJob(j,100);assert(j.state==JobState::Uncertain);
     j.state=JobState::Pending;j.due=99;RecoverJob(j,100);assert(j.state==JobState::Missed);

@@ -9,8 +9,10 @@
   <ItemGroup>
     <ClCompile Include="src\App.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="src\Browser.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="src\DesktopApp.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="src\Store.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClInclude Include="src\Browser.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="src\DesktopApp.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="src\Core.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="src\Store.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="src\resource.h"><Filter>Header Files</Filter></ClInclude>

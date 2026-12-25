@@ -18,6 +18,7 @@
 #include "Core.h"
 #include "Store.h"
 #include "Browser.h"
+#include "DesktopApp.h"
 #include "resource.h"
 
 using namespace scheduler;
@@ -53,6 +54,7 @@ public:
     afx_msg void About();
     afx_msg void LoginEdge();
     afx_msg void LoginChrome();
+    afx_msg void InspectApp();
     DECLARE_MESSAGE_MAP()
 } app;
 
@@ -231,7 +233,7 @@ class ProjectView:public CScrollView{
     }
     Project CurrentProject(){
         Project p=*P();p.name=Trim(Get(name));p.projectUrl=Trim(Get(projectUrl));p.chatUrl=Trim(Get(chatUrl));
-        p.latest=target.GetCurSel()!=1;p.browser=browser.GetCurSel()==1?Browser::Chrome:Browser::Edge;return p;
+        p.latest=target.GetCurSel()!=1;p.browser=browser.GetCurSel()==2?Browser::DesktopApp:browser.GetCurSel()==1?Browser::Chrome:Browser::Edge;return p;
     }
     bool ValidTask(const Task&t){return !t.name.empty()&&!Trim(t.prompt).empty()&&!t.model.empty()&&!t.effort.empty();}
     bool TaskDirty(){
@@ -249,7 +251,7 @@ class ProjectView:public CScrollView{
     void LoadProject(){
         auto p=P();if(!ready||!p)return;refreshing=true;
         Text(name,p->name);Text(projectUrl,p->projectUrl);Text(chatUrl,p->chatUrl);
-        target.SetCurSel(p->latest?0:1);browser.SetCurSel(p->browser==Browser::Edge?0:1);LoadTask();refreshing=false;
+        target.SetCurSel(p->latest?0:1);browser.SetCurSel(static_cast<int>(p->browser));LoadTask();refreshing=false;
         SetStatus(p->projectUrl.empty()?L"Paste the project's ChatGPT URL to configure the target.":L"Ready. Settings are local to this computer.");
     }
     bool SaveProjectFields(){
@@ -286,11 +288,11 @@ public:
 protected:
     void OnInitialUpdate()override{
         CScrollView::OnInitialUpdate();if(ready)return;
-        font.CreatePointFont(100,L"Segoe UI");const wchar_t* titles[]={L"Project name:",L"Project URL:",L"Conversation URL:",L"Target:",L"Browser:",L"Saved task:",L"Task name:",L"Task command:",L"Model:",L"Reasoning:",L"Schedule mode:",L"Delay (h:m:s):",L"Local date / time:"};
+        font.CreatePointFont(100,L"Segoe UI");const wchar_t* titles[]={L"Project name:",L"Project URL:",L"Conversation URL:",L"Target:",L"Backend:",L"Saved task:",L"Task name:",L"Task command:",L"Model:",L"Reasoning:",L"Schedule mode:",L"Delay (h:m:s):",L"Local date / time:"};
         for(int i=0;i<13;++i){labels[i].Create(titles[i],WS_CHILD|WS_VISIBLE,CRect(),this);labels[i].SetFont(&font);}
         AddEdit(name,IDC_PROJECT_NAME);AddEdit(projectUrl,IDC_PROJECT_URL);AddEdit(chatUrl,IDC_CHAT_URL);AddEdit(taskName,IDC_TASK_NAME);AddEdit(prompt,IDC_PROMPT,true);AddEdit(delay,IDC_DELAY);
         AddCombo(target,IDC_TARGET);target.AddString(L"Latest (top project conversation)");target.AddString(L"Specific conversation URL");
-        AddCombo(browser,IDC_BROWSER);browser.AddString(L"Microsoft Edge");browser.AddString(L"Google Chrome");
+        AddCombo(browser,IDC_BROWSER);browser.AddString(L"Microsoft Edge");browser.AddString(L"Google Chrome");browser.AddString(L"ChatGPT Windows app (experimental)");
         AddCombo(task,IDC_TASK);AddCombo(model,IDC_MODEL,true);model.AddString(L"GPT-6.2 Sol");
         AddCombo(effort,IDC_EFFORT,true);for(auto t:{L"Low",L"Medium",L"High",L"Extra High"})effort.AddString(t);
         AddCombo(when,IDC_SCHEDULE_MODE);when.AddString(L"After delay");when.AddString(L"At local date and time");when.SetCurSel(0);Text(delay,L"00:05:00");
@@ -312,7 +314,7 @@ protected:
     afx_msg void OnTaskSelect(){if(!refreshing){int i=task.GetCurSel();if(i!=taskIndex){if(CanChangeTask()){taskIndex=i;LoadTask();}else task.SetCurSel(taskIndex);}}}
     afx_msg void OnSaveProject(){SaveProjectFields();}
     afx_msg void OnOpenBrowser(){
-        if(!P())return;auto p=CurrentProject();auto url=p.latest?p.projectUrl:p.chatUrl;
+        if(!P())return;auto p=CurrentProject();if(p.browser==Browser::DesktopApp){app.InspectApp();return;}auto url=p.latest?p.projectUrl:p.chatUrl;
         if(url.empty()){url=L"https://chatgpt.com/";}
         std::wstring error;if(!OpenBrowser(p.browser,url,error))Message(error,MB_OK|MB_ICONERROR);
     }
@@ -367,6 +369,7 @@ BEGIN_MESSAGE_MAP(SchedulerApp,CWinAppEx)
     ON_COMMAND(ID_APP_ABOUT_CUSTOM,About)
     ON_COMMAND(ID_BROWSER_LOGIN_EDGE,LoginEdge)
     ON_COMMAND(ID_BROWSER_LOGIN_CHROME,LoginChrome)
+    ON_COMMAND(ID_APP_INSPECT,InspectApp)
 END_MESSAGE_MAP()
 
 BOOL SchedulerApp::InitInstance(){
@@ -462,7 +465,12 @@ void SchedulerApp::Cancel(uint64_t id){
         if(!Save(false)){j=old;Message(L"Could not persist cancellation.",MB_OK|MB_ICONERROR);return;}Refresh();return;
     }
 }
-void SchedulerApp::About(){Message(L"ChatGPT Scheduler 0.1.0\nNative C++20 / MFC MDI.\nIsolated Microsoft Edge and Google Chrome automation.\nNo credentials stored by the scheduler.");}
+void SchedulerApp::About(){Message(L"ChatGPT Scheduler 0.1.1\nNative C++20 / MFC MDI.\nIsolated Edge/Chrome and experimental ChatGPT Windows app UI Automation.\nNo credentials stored by the scheduler.");}
+void SchedulerApp::InspectApp(){
+    if(Busy()){Message(L"Wait for the running job before inspecting.");return;}
+    try{auto f=std::async(std::launch::async,[]{std::wstring m;InspectDesktopApp(m);return m;});Message(f.get());}
+    catch(...){Message(L"Could not run UI Automation inspection.");}
+}
 void SchedulerApp::LoginEdge(){std::wstring e;if(!OpenBrowser(Browser::Edge,L"https://chatgpt.com/",e))Message(e,MB_OK|MB_ICONERROR);}
 void SchedulerApp::LoginChrome(){std::wstring e;if(!OpenBrowser(Browser::Chrome,L"https://chatgpt.com/",e))Message(e,MB_OK|MB_ICONERROR);}
 }

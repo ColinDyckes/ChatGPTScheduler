@@ -47,8 +47,8 @@
   <ItemDefinitionGroup Condition="'$(Configuration)'=='Debug'"><ClCompile><RuntimeLibrary>MultiThreadedDebugDLL</RuntimeLibrary></ClCompile></ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)'=='Release'"><ClCompile><RuntimeLibrary>MultiThreadedDLL</RuntimeLibrary><Optimization>MaxSpeed</Optimization></ClCompile></ItemDefinitionGroup>
   <ItemGroup>
-    <ClCompile Include="src\App.cpp" /><ClCompile Include="src\Browser.cpp" /><ClCompile Include="src\Store.cpp" />
-    <ClInclude Include="src\Browser.h" /><ClInclude Include="src\Core.h" /><ClInclude Include="src\Store.h" /><ClInclude Include="src\resource.h" />
+    <ClCompile Include="src\App.cpp" /><ClCompile Include="src\Browser.cpp" /><ClCompile Include="src\DesktopApp.cpp" /><ClCompile Include="src\Store.cpp" />
+    <ClInclude Include="src\Browser.h" /><ClInclude Include="src\DesktopApp.h" /><ClInclude Include="src\Core.h" /><ClInclude Include="src\Store.h" /><ClInclude Include="src\resource.h" />
     <ResourceCompile Include="src\Scheduler.rc" />
     <None Include="README.md" /><None Include="tests\core_tests.cpp" />
   </ItemGroup>
