@@ -46,5 +46,12 @@ int main(){
     assert(ComposerEvidence(L"", {}, sample, sample));
     assert(!ComposerEvidence(sample, L"different", sample, sample));
     assert(!ComposerEvidence(sample, sample, sample+L" ", sample));
+    // The populated editor may acquire extra CSS classes.
+    assert(HasClassToken(L"ProseMirror", L"ProseMirror"));
+    assert(HasClassToken(L"editor ProseMirror focused", L"ProseMirror"));
+    assert(HasClassToken(L"\tProseMirror\nfocused", L"ProseMirror"));
+    assert(!HasClassToken(L"notProseMirror ProseMirrorExtra", L"ProseMirror"));
+    assert(!HasClassToken(L"", L"ProseMirror"));
+    assert(!HasClassToken(L"ProseMirror", L""));
     std::cout<<"core URL and recovery tests passed\n";
 }

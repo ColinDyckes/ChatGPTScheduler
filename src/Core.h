@@ -35,6 +35,19 @@ struct ChatUrl {
     std::wstring project, conversation, canonical;
 };
 
+// CSS class names are whitespace-delimited, not substring matches.
+inline bool HasClassToken(std::wstring_view classes, std::wstring_view token) {
+    constexpr std::wstring_view ws=L" \t\r\n\f";
+    if (token.empty() || token.find_first_of(ws)!=token.npos) return false;
+    for (auto pos=classes.find_first_not_of(ws);pos!=classes.npos;) {
+        auto end=classes.find_first_of(ws,pos);
+        if (classes.substr(pos,end==classes.npos?classes.npos:end-pos)==token) return true;
+        if (end==classes.npos) break;
+        pos=classes.find_first_not_of(ws,end);
+    }
+    return false;
+}
+
 // Diagnostic-only evidence. TextPattern is mandatory; Value/Legacy may be blank
 // even on a populated editor. A single provider-added line ending is accepted,
 // never arbitrary whitespace, and an empty line ending needs corroboration.

@@ -128,7 +128,7 @@ void ReportReading(Log& log,const wchar_t* label,HRESULT hr,BSTR b,std::optional
 ComposerReads ReadComposer(const Element& edit,Log& log,const wchar_t* phase){
     log.line(std::wstring(L"*** Composer ")+phase);
     ComposerReads r;
-    r.proseMirror=Class(edit).find(L"ProseMirror")!=std::wstring::npos;
+    r.proseMirror=HasClassToken(Class(edit),L"ProseMirror");
     log.line(r.proseMirror?L"Editor class: ProseMirror":L"Editor class: other");
     BSTR b=nullptr;
     auto p=Pattern<IUIAutomationValuePattern>(edit,UIA_ValuePatternId);
@@ -314,7 +314,7 @@ struct Desktop {
         }catch(const Failure& f){log.line(f.message);return -1;}
     }
     void DiscoverRenderer(){
-        log.line(L"V0.1.5 renderer probe (read-only accessibility requests).");
+        log.line(L"V0.1.6 renderer probe (read-only accessibility requests).");
         EnumChildWindows(window,EnumAppChild,reinterpret_cast<LPARAM>(&children));
         log.line(L"Child HWNDs: "+std::to_wstring(children.size())+(children.size()>=128?L" (capped)":L""));
         for(auto& c:children){
@@ -366,7 +366,7 @@ struct Desktop {
         if(outerDocs==0&&renderersWithDocs!=1)log.line(L"No unique UIA document found; scheduled route will stop safely.");
     }
     void Dump(){
-        log.line(L"V0.1.5 privacy-filtered diagnostic; unknown labels, addresses and transcript text omitted.");
+        log.line(L"V0.1.6 privacy-filtered diagnostic; unknown labels, addresses and transcript text omitted.");
         auto controls=Scan(root,false);
         bool document=Type(root)==UIA_DocumentControlTypeId;
         for(auto& e:controls)document|=Type(e)==UIA_DocumentControlTypeId;
@@ -521,6 +521,51 @@ struct Desktop {
     bool SameElement(const Element& a,const Element& b){
         BOOL same=FALSE;return SUCCEEDED(automation->CompareElements(a.Get(),b.Get(),&same))&&same;
     }
+    // Diagnostic selector only. The scheduled route retains its existing strict
+    // selector and all target/model/effort checks.
+    Element DiagnosticComposerOnce(const Element& original,bool raw){
+        Element found;
+        int marked=0,eligible=0;
+        for(auto& e:Scan(root,true,raw)){
+            auto type=Type(e);
+            bool editorClass=HasClassToken(Class(e),L"ProseMirror");
+            bool editorId=Id(e)==L"prompt-textarea";
+            bool same=original&&type==UIA_EditControlTypeId&&SameElement(original,e);
+            if(type!=UIA_EditControlTypeId&&!editorClass&&!editorId)continue;
+            auto name=type==UIA_EditControlTypeId?Name(e):L"";
+            bool known=editorClass||editorId||name==L"Message ChatGPT"||name==L"Ask anything"||same;
+            if(!known)continue;
+            ++marked;
+            bool visible=Visible(e),enabled=Enabled(e);
+            log.line(L"Composer candidate type="+std::to_wstring(type)+
+                L" ProseMirror="+std::to_wstring(editorClass)+L" known-id="+std::to_wstring(editorId)+
+                L" visible="+std::to_wstring(visible)+L" enabled="+std::to_wstring(enabled)+
+                L" original="+std::to_wstring(same));
+            if(type==UIA_EditControlTypeId&&visible&&enabled){++eligible;found=e;}
+        }
+        log.line(std::wstring(raw?L"Raw":L"Control")+L" view composer candidates="+std::to_wstring(marked)+
+            L"; eligible="+std::to_wstring(eligible));
+        Check(eligible<=1,L"Multiple matching diagnostic editors; no further mutation.");
+        if(found&&original)Check(SameElement(original,found),L"Diagnostic editor identity changed; no further mutation.");
+        return found;
+    }
+    Element WaitDiagnosticComposer(const Element& original,const wchar_t* phase){
+        log.line(std::wstring(L"*** Composer rediscovery: ")+phase);
+        // Bounded number of read-only scans; no repeat SetValue or Send.
+        const int attempts=original?6:1;
+        for(int i=0;i<attempts;++i){
+            if(i)std::this_thread::sleep_for(250ms);
+            if(auto e=DiagnosticComposerOnce(original,false))return e;
+        }
+        // Raw view may retain an editor temporarily excluded from control view.
+        if(auto e=DiagnosticComposerOnce(original,true))return e;
+        throw Failure{L"Diagnostic editor not rediscovered; inspect any test draft manually."};
+    }
+    void ProbeOriginal(const Element& edit,const wchar_t* phase,const std::wstring& expected){
+        // Read the retained reference for evidence only, even if the tree changed.
+        auto reading=ReadComposer(edit,log,phase);
+        log.line(reading.Is(expected)?L"Original reference matches expected diagnostic text.":L"Original reference does not verify expected diagnostic text.");
+    }
     // Disabled Send is corroboration, never proof of emptiness by itself.
     bool DiagnosticSendState(bool wantEnabled){
         int count=0;bool matched=false;
@@ -533,18 +578,26 @@ struct Desktop {
         return count==1&&matched;
     }
     void TestComposer(){
+        try{TestComposerCore();}catch(const Failure& f){
+            log.line(f.message);log.line(L"*** Composer failure: fresh privacy-filtered control tree (read-only).");
+            try{Dump();}catch(const Failure& dumpFailure){log.line(dumpFailure.message);}
+            throw;
+        }
+    }
+    void TestComposerCore(){
         static const std::wstring sample=L"Scheduler diagnostic draft (not submitted)";
-        auto edit=Composer();
+        auto edit=WaitDiagnosticComposer({},L"initial");
         auto initial=ReadComposer(edit,log,L"initial");
         log.line(initial.Is(sample)?L"Initial text matches fixed diagnostic sample; left untouched.":L"Initial text does not verifiably match diagnostic sample.");
         bool sendDisabled=DiagnosticSendState(false);
         Check(initial.Is(L"")&&sendDisabled,L"Composer not verifiably empty; no diagnostic draft inserted.");
-        auto current=Composer();
+        auto current=WaitDiagnosticComposer(edit,L"before insertion");
         Check(SameElement(edit,current)&&ReadComposer(current,log,L"before insertion").Is(L"")&&DiagnosticSendState(false),
             L"Composer changed before insertion; no diagnostic draft inserted.");
         HRESULT setHr=DiagnosticSetValue(current,sample,log);
         std::this_thread::sleep_for(350ms);
-        auto after=Composer();
+        ProbeOriginal(edit,L"retained reference after insertion",sample);
+        auto after=WaitDiagnosticComposer(edit,L"after insertion");
         Check(SameElement(edit,after),L"Composer changed: inspect any diagnostic draft manually.");
         auto readback=ReadComposer(after,log,L"after insertion");
         if(readback.Is(L""))throw Failure{L"UIA insertion not observed; composer remains empty. No keyboard input attempted."};
@@ -553,12 +606,13 @@ struct Desktop {
         bool sendEnabled=false;
         try{sendEnabled=DiagnosticSendState(true);}catch(const Failure& f){log.line(f.message);}
         // Restore only the original verified editor with exact test content.
-        current=Composer();
+        current=WaitDiagnosticComposer(edit,L"before cleanup");
         Check(SameElement(edit,current)&&ReadComposer(current,log,L"before cleanup").Is(sample),
             L"Draft changed during test; not overwritten. Inspect draft manually.");
         HRESULT clearHr=DiagnosticSetValue(current,L"",log);
         std::this_thread::sleep_for(350ms);
-        auto restored=Composer();
+        ProbeOriginal(edit,L"retained reference after cleanup",L"");
+        auto restored=WaitDiagnosticComposer(edit,L"after cleanup");
         Check(SameElement(edit,restored)&&ReadComposer(restored,log,L"after cleanup").Is(L"")&&DiagnosticSendState(false),
             L"Could not verify restored empty editor; inspect draft manually.");
         log.line(L"Empty composer restored. No Send attempted.");
