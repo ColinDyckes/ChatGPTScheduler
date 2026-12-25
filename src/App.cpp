@@ -23,6 +23,7 @@
 
 using namespace scheduler;
 namespace {
+int Px(HWND hwnd,int logical){const UINT dpi=::GetDpiForWindow(hwnd);return MulDiv(logical,static_cast<int>(dpi?dpi:96),96);}
 int64_t Now(){return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();}
 CString Cs(const std::wstring& s){return CString(s.c_str());}
 std::wstring Get(CWnd& w){CString s;w.GetWindowText(s);return s.GetString();}
@@ -73,7 +74,12 @@ class ChildFrame:public CMDIChildWndEx{
 public:
     BOOL PreCreateWindow(CREATESTRUCT& cs)override{
         if(!CMDIChildWndEx::PreCreateWindow(cs))return FALSE;
-        cs.cx=1000;cs.cy=720;return TRUE;
+        // Keep initial window reachable on a high-DPI or small desktop.
+        HWND parent=cs.hwndParent;
+        RECT available{};if(parent)::GetClientRect(parent,&available);
+        int wantedW=parent?Px(parent,850):850,wantedH=parent?Px(parent,720):720;
+        cs.cx=available.right>0?std::min(wantedW,static_cast<int>(available.right)):wantedW;
+        cs.cy=available.bottom>0?std::min(wantedH,static_cast<int>(available.bottom)):wantedH;return TRUE;
     }
 };
 IMPLEMENT_DYNCREATE(ChildFrame,CMDIChildWndEx)
@@ -115,16 +121,17 @@ protected:
         heading.Create(L"Scheduled tasks / execution history",WS_CHILD|WS_VISIBLE,CRect(),this);
         jobs.Create(WS_CHILD|WS_VISIBLE|WS_TABSTOP|LVS_REPORT|LVS_SINGLESEL|LVS_SHOWSELALWAYS,CRect(),this,IDC_JOB_LIST);
         jobs.SetExtendedStyle(LVS_EX_FULLROWSELECT|LVS_EX_DOUBLEBUFFER);
-        jobs.InsertColumn(0,L"Project / task",LVCFMT_LEFT,170);jobs.InsertColumn(1,L"State",LVCFMT_LEFT,90);
+        jobs.InsertColumn(0,L"Project / task",LVCFMT_LEFT,Px(m_hWnd,170));jobs.InsertColumn(1,L"State",LVCFMT_LEFT,Px(m_hWnd,90));
         Refresh();return 0;
     }
     afx_msg void OnSize(UINT type,int cx,int cy){
         CDockablePane::OnSize(type,cx,cy);if(!tree.GetSafeHwnd())return;
-        int split=std::max(70,cy*55/100);
-        tree.MoveWindow(2,2,std::max(0,cx-4),std::max(0,split-4));
-        heading.MoveWindow(5,split+5,std::max(0,cx-10),22);
-        jobs.MoveWindow(2,split+30,std::max(0,cx-4),std::max(0,cy-split-32));
-        jobs.SetColumnWidth(0,std::max(80,cx-100));jobs.SetColumnWidth(1,90);
+        auto d=[&](int n){return Px(m_hWnd,n);};
+        int split=std::max(d(70),cy*55/100);
+        tree.MoveWindow(d(2),d(2),std::max(0,cx-d(4)),std::max(0,split-d(4)));
+        heading.MoveWindow(d(5),split+d(5),std::max(0,cx-d(10)),d(22));
+        jobs.MoveWindow(d(2),split+d(30),std::max(0,cx-d(4)),std::max(0,cy-split-d(32)));
+        jobs.SetColumnWidth(0,std::max(d(80),cx-d(100)));jobs.SetColumnWidth(1,d(90));
     }
     afx_msg void OnTreeDblClick(NMHDR*,LRESULT* r){
         auto h=tree.GetSelectedItem();auto n=h?tree.GetItemData(h):0;
@@ -161,11 +168,11 @@ protected:
         toolbar.SetButtons(ids,static_cast<int>(std::size(ids)),TRUE);
         const wchar_t* texts[]={L"New project",L"Open target",L"Save",L"Submit now",L"Schedule",L"Cancel"};
         for(int i=0;i<static_cast<int>(std::size(ids));++i)if(auto b=toolbar.GetButton(i)){b->m_bText=TRUE;b->m_bImage=FALSE;b->m_strText=texts[i];}
-        toolbar.SetSizes(CSize(105,33),CSize(16,16));toolbar.SetPaneStyle(toolbar.GetPaneStyle()|CBRS_TOOLTIPS|CBRS_FLYBY);
+        toolbar.SetSizes(CSize(Px(m_hWnd,105),Px(m_hWnd,33)),CSize(Px(m_hWnd,16),Px(m_hWnd,16)));toolbar.SetPaneStyle(toolbar.GetPaneStyle()|CBRS_TOOLTIPS|CBRS_FLYBY);
         toolbar.EnableDocking(CBRS_ALIGN_TOP);EnableDocking(CBRS_ALIGN_ANY);DockPane(&toolbar);
         UINT indicators[]={ID_SEPARATOR};
         if(!status.Create(this)||!status.SetIndicators(indicators,1))return -1;
-        if(!pane.Create(L"Projects",this,CRect(0,0,310,600),TRUE,ID_PROJECTS_PANE,WS_CHILD|WS_VISIBLE|WS_CLIPSIBLINGS|WS_CLIPCHILDREN|CBRS_LEFT))return -1;
+        if(!pane.Create(L"Projects",this,CRect(0,0,Px(m_hWnd,250),Px(m_hWnd,600)),TRUE,ID_PROJECTS_PANE,WS_CHILD|WS_VISIBLE|WS_CLIPSIBLINGS|WS_CLIPCHILDREN|CBRS_LEFT))return -1;
         pane.EnableDocking(CBRS_ALIGN_ANY);DockPane(&pane);Status(L"Ready — open a project to begin");
         SetTimer(1,500,nullptr);return 0;
     }
@@ -210,23 +217,29 @@ class ProjectView:public CScrollView{
     void AddButton(CButton& b,UINT id,const wchar_t* caption){b.Create(caption,WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_PUSHBUTTON,CRect(),this,id);b.SetFont(&font);}
     void Layout(){
         if(!ready||layingOut)return;layingOut=true;
-        CRect rect;GetClientRect(&rect);int w=std::max(800,rect.Width());
-        auto scroll=GetScrollPosition();int f=190, r=w-18, full=r-f;
-        auto move=[&](CWnd& c,int x,int y,int width,int h){c.MoveWindow(x-scroll.x,y-scroll.y,std::max(1,width),h);};
-        auto field=[&](int i,CWnd& c,int y,int width,int h=27){move(labels[i],18,y+3,163,24);move(c,f,y,width,h);};
-        field(0,name,17,full-121);move(saveProject,r-111,17,111,27);
-        field(1,projectUrl,54,full);field(2,chatUrl,91,full);
-        field(3,target,128,full-155,160);move(openBrowser,r-145,128,145,27);
-        field(4,browser,165,250,144);
-        move(labels[5],18,211,160,25);move(task,f,208,full-242,200);
-        move(newTask,r-234,208,74,27);move(saveTask,r-154,208,74,27);move(deleteTask,r-74,208,74,27);
-        field(6,taskName,247,full);
-        move(labels[7],18,285,163,24);move(prompt,18,313,r-18,108);
-        move(labels[8],18,436,78,24);move(model,96,433,290,160);
-        move(labels[9],405,436,96,24);move(effort,505,433,std::max(140,r-505),160);
-        field(10,when,480,220,144);move(labels[11],426,483,103,24);move(delay,535,480,130,27);
-        move(labels[12],18,520,163,24);move(datetime,f,517,310,28);
-        move(status,18,567,std::max(120,r-270),48);move(schedule,r-254,565,122,34);move(submit,r-122,565,122,34);layingOut=false;
+        CRect rect;GetClientRect(&rect);
+        const UINT dpi=::GetDpiForWindow(m_hWnd);
+        auto d=[&](int n){return MulDiv(n,static_cast<int>(dpi?dpi:96),96);};
+        int w=std::max(620,MulDiv(rect.Width(),96,static_cast<int>(dpi?dpi:96)));
+        auto scroll=GetScrollPosition();int f=166,r=w-18,full=r-f;
+        auto move=[&](CWnd& c,int x,int y,int width,int h){c.MoveWindow(d(x)-scroll.x,d(y)-scroll.y,std::max(1,d(width)),std::max(1,d(h)));};
+        auto field=[&](int i,CWnd& c,int y,int width,int h=30){move(labels[i],18,y+5,143,26);move(c,f,y,width,h);};
+        field(0,name,16,full-121);move(saveProject,r-111,16,111,30);
+        field(1,projectUrl,56,full);field(2,chatUrl,96,full);
+        field(3,target,136,full-155,190);move(openBrowser,r-145,136,145,30);
+        field(4,browser,176,full,180);
+        field(5,task,216,full-242,220);
+        move(newTask,r-234,216,74,30);move(saveTask,r-154,216,74,30);move(deleteTask,r-74,216,74,30);
+        field(6,taskName,256,full);
+        move(labels[7],18,296,143,26);move(prompt,18,324,r-18,108);
+        field(8,model,445,full,180);
+        field(9,effort,485,full,180);
+        field(10,when,525,full,180);
+        field(11,delay,565,180);
+        field(12,datetime,605,std::min(340,full));
+        move(status,18,647,r-18,52);
+        move(schedule,r-254,706,122,36);move(submit,r-122,706,122,36);
+        layingOut=false;
     }
     Task CurrentTask(){
         Task t;t.name=Trim(Get(taskName));t.prompt=Get(prompt);t.model=Trim(Get(model));t.effort=Trim(Get(effort));return t;
@@ -288,7 +301,10 @@ public:
 protected:
     void OnInitialUpdate()override{
         CScrollView::OnInitialUpdate();if(ready)return;
-        font.CreatePointFont(100,L"Segoe UI");const wchar_t* titles[]={L"Project name:",L"Project URL:",L"Conversation URL:",L"Target:",L"Backend:",L"Saved task:",L"Task name:",L"Task command:",L"Model:",L"Reasoning:",L"Schedule mode:",L"Delay (h:m:s):",L"Local date / time:"};
+        LOGFONTW lf{};const UINT dpi=::GetDpiForWindow(m_hWnd);
+        lf.lfHeight=-MulDiv(10,static_cast<int>(dpi?dpi:96),72);
+        wcscpy_s(lf.lfFaceName,L"Segoe UI");font.CreateFontIndirect(&lf);
+        const wchar_t* titles[]={L"Project name:",L"Project URL:",L"Conversation URL:",L"Target:",L"Backend:",L"Saved task:",L"Task name:",L"Task command:",L"Model:",L"Reasoning:",L"Schedule mode:",L"Delay (h:m:s):",L"Local date / time:"};
         for(int i=0;i<13;++i){labels[i].Create(titles[i],WS_CHILD|WS_VISIBLE,CRect(),this);labels[i].SetFont(&font);}
         AddEdit(name,IDC_PROJECT_NAME);AddEdit(projectUrl,IDC_PROJECT_URL);AddEdit(chatUrl,IDC_CHAT_URL);AddEdit(taskName,IDC_TASK_NAME);AddEdit(prompt,IDC_PROMPT,true);AddEdit(delay,IDC_DELAY);
         AddCombo(target,IDC_TARGET);target.AddString(L"Latest (top project conversation)");target.AddString(L"Specific conversation URL");
@@ -301,7 +317,7 @@ protected:
         AddButton(saveProject,IDC_SAVE_PROJECT,L"Save project");AddButton(openBrowser,IDC_OPEN_BROWSER,L"Open target");AddButton(newTask,IDC_NEW_TASK,L"New");AddButton(saveTask,IDC_SAVE_TASK,L"Save");
         AddButton(deleteTask,IDC_DELETE_TASK,L"Delete");AddButton(submit,IDC_SEND,L"Submit now");AddButton(schedule,IDC_SCHEDULE,L"Schedule");
         status.Create(L"Ready",WS_CHILD|WS_VISIBLE,CRect(),this,IDC_STATUS);status.SetFont(&font);
-        ready=true;SetScrollSizes(MM_TEXT,CSize(800,640));Layout();LoadProject();
+        ready=true;SetScrollSizes(MM_TEXT,CSize(Px(m_hWnd,620),Px(m_hWnd,760)));Layout();LoadProject();
     }
     void OnUpdate(CView*,LPARAM,CObject*)override{LoadProject();}
     void OnDraw(CDC*)override{}
@@ -373,6 +389,8 @@ BEGIN_MESSAGE_MAP(SchedulerApp,CWinAppEx)
 END_MESSAGE_MAP()
 
 BOOL SchedulerApp::InitInstance(){
+    // Set system-DPI awareness before creating the main window (fixed-DPI desktop).
+    ::SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_SYSTEM_AWARE);
     INITCOMMONCONTROLSEX ic{sizeof(ic),ICC_WIN95_CLASSES|ICC_DATE_CLASSES|ICC_STANDARD_CLASSES};InitCommonControlsEx(&ic);
     CWinAppEx::InitInstance();if(!AfxOleInit())return FALSE;
     SetRegistryKey(L"ChatGPTScheduler");SetAppID(L"ChatGPTScheduler.Native");
@@ -465,7 +483,7 @@ void SchedulerApp::Cancel(uint64_t id){
         if(!Save(false)){j=old;Message(L"Could not persist cancellation.",MB_OK|MB_ICONERROR);return;}Refresh();return;
     }
 }
-void SchedulerApp::About(){Message(L"ChatGPT Scheduler 0.1.1\nNative C++20 / MFC MDI.\nIsolated Edge/Chrome and experimental ChatGPT Windows app UI Automation.\nNo credentials stored by the scheduler.");}
+void SchedulerApp::About(){Message(L"ChatGPT Scheduler 0.1.2\nNative C++20 / MFC MDI.\nIsolated Edge/Chrome and experimental ChatGPT Windows app UI Automation.\nNo credentials stored by the scheduler.");}
 void SchedulerApp::InspectApp(){
     if(Busy()){Message(L"Wait for the running job before inspecting.");return;}
     try{auto f=std::async(std::launch::async,[]{std::wstring m;InspectDesktopApp(m);return m;});Message(f.get());}

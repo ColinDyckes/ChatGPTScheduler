@@ -5,6 +5,8 @@
 #include <UIAutomation.h>
 #include <wrl/client.h>
 #include <oleauto.h>
+#include <oleacc.h>
+#include <servprov.h>
 #include <fstream>
 #include <chrono>
 #include <thread>
@@ -14,6 +16,7 @@
 #include "DesktopApp.h"
 #pragma comment(lib,"uiautomationcore.lib")
 #pragma comment(lib,"oleaut32.lib")
+#pragma comment(lib,"oleacc.lib")
 using Microsoft::WRL::ComPtr;
 using namespace std::chrono_literals;
 
@@ -77,10 +80,92 @@ BOOL CALLBACK EnumApp(HWND hwnd,LPARAM arg){
     if(IsAppWindow(hwnd))reinterpret_cast<std::vector<HWND>*>(arg)->push_back(hwnd);
     return TRUE;
 }
+// AccessibleObjectFromWindow requests WM_GETOBJECT through the documented MSAA API.
+// Only probe HWNDs belonging to the already identified app window subtree.
+struct ChildWindow {
+    HWND hwnd{};
+    std::wstring klass;
+};
+std::wstring WindowClass(HWND hwnd){
+    wchar_t name[256]{};GetClassNameW(hwnd,name,static_cast<int>(std::size(name)));return name;
+}
+BOOL CALLBACK EnumAppChild(HWND hwnd,LPARAM arg){
+    auto& children=*reinterpret_cast<std::vector<ChildWindow>*>(arg);
+    if(children.size()>=128)return FALSE;
+    children.push_back({hwnd,WindowClass(hwnd)});return TRUE;
+}
+bool RendererClass(const std::wstring& name){return name==L"Chrome_RenderWidgetHostHWND";}
+bool HasIA2(const ComPtr<IAccessible>& accessible){
+    // Standard IAccessible2 IID; probe availability only, no third-party runtime/header.
+    static const GUID ia2={0xe89f726e,0xc4f4,0x4c19,{0xbb,0x19,0xb6,0x47,0xd7,0xfa,0x84,0x78}};
+    ComPtr<IUnknown> ext;
+    if(SUCCEEDED(accessible.Get()->QueryInterface(ia2,reinterpret_cast<void**>(ext.GetAddressOf())))&&ext)return true;
+    ComPtr<IServiceProvider> service;
+    if(FAILED(accessible.As(&service))||!service)return false;
+    return SUCCEEDED(service->QueryService(IID_IAccessible,ia2,reinterpret_cast<void**>(ext.ReleaseAndGetAddressOf())))&&ext;
+}
+bool InteractiveRole(long role){
+    return role==ROLE_SYSTEM_PUSHBUTTON||role==ROLE_SYSTEM_LINK||role==ROLE_SYSTEM_MENUITEM||
+        role==ROLE_SYSTEM_LISTITEM||role==ROLE_SYSTEM_RADIOBUTTON||role==ROLE_SYSTEM_CHECKBUTTON||
+        role==ROLE_SYSTEM_COMBOBOX||role==ROLE_SYSTEM_PAGETAB||role==ROLE_SYSTEM_OUTLINEITEM;
+}
+struct MsaaBudget {int nodes=0;int documents=0;int ia2Objects=0;bool truncated=false;};
+void MsaaNode(const ComPtr<IAccessible>& a,VARIANT child,int depth,MsaaBudget& budget,Log& log,bool detail){
+    if(budget.nodes>=320||depth>20){budget.truncated=true;return;}
+    ++budget.nodes;
+    VARIANT role;VariantInit(&role);
+    long r=0;if(SUCCEEDED(a->get_accRole(child,&role))&&role.vt==VT_I4)r=role.lVal;VariantClear(&role);
+    const bool self=child.vt==VT_I4&&child.lVal==CHILDID_SELF;
+    bool ia2=self&&(depth==0||r==ROLE_SYSTEM_DOCUMENT)&&HasIA2(a);
+    if(ia2)++budget.ia2Objects;
+    if(r==ROLE_SYSTEM_DOCUMENT)++budget.documents;
+    if(detail&&(depth==0||r==ROLE_SYSTEM_DOCUMENT||InteractiveRole(r)||r==ROLE_SYSTEM_TEXT)){
+        std::wstring line=L"MSAA depth="+std::to_wstring(depth)+L" role="+std::to_wstring(r);
+        if(ia2)line+=L" IA2";
+        // Never retrieve text/edit/document names or values: they can contain chat content.
+        if(InteractiveRole(r)){BSTR b=nullptr;if(SUCCEEDED(a->get_accName(child,&b)))line+=L" name="+Str(b).substr(0,120);else SysFreeString(b);}
+        log.line(line);
+    }
+    if(!self)return;
+    long count=0;
+    if(FAILED(a->get_accChildCount(&count))||count<=0)return;
+    long requested=std::min<long>(count,320-budget.nodes);
+    if(requested<count)budget.truncated=true;
+    if(requested<=0)return;
+    std::vector<VARIANT> children(static_cast<size_t>(requested));
+    for(auto& v:children)VariantInit(&v);
+    long got=0;
+    HRESULT hr=AccessibleChildren(a.Get(),0,requested,children.data(),&got);
+    if(SUCCEEDED(hr)){
+        for(long i=0;i<std::min(got,requested);++i){
+            auto& v=children[static_cast<size_t>(i)];
+            if(budget.nodes>=320){budget.truncated=true;break;}
+            if(v.vt==VT_DISPATCH&&v.pdispVal){
+                ComPtr<IAccessible> nested;
+                if(SUCCEEDED(v.pdispVal->QueryInterface(IID_PPV_ARGS(nested.GetAddressOf())))&&nested){
+                    VARIANT own;VariantInit(&own);own.vt=VT_I4;own.lVal=CHILDID_SELF;
+                    MsaaNode(nested,own,depth+1,budget,log,detail);
+                }
+            }else if(v.vt==VT_I4&&v.lVal!=CHILDID_SELF)MsaaNode(a,v,depth+1,budget,log,detail);
+        }
+    }
+    for(auto& v:children)VariantClear(&v);
+}
+ComPtr<IAccessible> RequestMsaa(HWND hwnd,Log& log){
+    ComPtr<IAccessible> a;
+    DWORD_PTR result=0;
+    if(!SendMessageTimeoutW(hwnd,WM_NULL,0,0,SMTO_ABORTIFHUNG|SMTO_BLOCK,500,&result)){
+        log.line(L"MSAA request skipped: child window not responsive.");return a;
+    }
+    const HRESULT hr=AccessibleObjectFromWindow(hwnd,static_cast<DWORD>(OBJID_CLIENT),IID_IAccessible,reinterpret_cast<void**>(a.GetAddressOf()));
+    log.line(L"MSAA OBJID_CLIENT "+WindowClass(hwnd)+L" HRESULT="+std::to_wstring(static_cast<long>(hr))+(a?L" object present":L" no object"));
+    return a;
+}
 struct Desktop {
     ComPtr<IUIAutomation> automation;
     Element root;
     HWND window{};
+    std::vector<ChildWindow> children;
     Log& log;
     explicit Desktop(Log& l):log(l){
         HDESK input=OpenInputDesktop(0,FALSE,DESKTOP_READOBJECTS);
@@ -98,23 +183,93 @@ struct Desktop {
             a2->put_ConnectionTimeout(2000);a2->put_TransactionTimeout(3000);
         }
         Check(SUCCEEDED(automation->ElementFromHandle(window,root.GetAddressOf()))&&root,L"Cannot access ChatGPT accessibility tree.");
+        DiscoverRenderer();
     }
-    std::vector<Element> Scan(const Element& from,bool strict=true){
+    std::vector<Element> Scan(const Element& from,bool strict=true,bool raw=false){
         ComPtr<IUIAutomationCondition> cond;
-        Check(SUCCEEDED(automation->get_ControlViewCondition(cond.GetAddressOf())),L"Cannot create UIA condition.");
+        Check(SUCCEEDED(raw?automation->CreateTrueCondition(cond.GetAddressOf()):automation->get_ControlViewCondition(cond.GetAddressOf())),L"Cannot create UIA condition.");
         ComPtr<IUIAutomationElementArray> arr;
         Check(SUCCEEDED(from->FindAll(TreeScope_Descendants,cond.Get(),arr.GetAddressOf()))&&arr,L"Cannot enumerate ChatGPT controls.");
         int n=0;Check(SUCCEEDED(arr->get_Length(&n)),L"Cannot count ChatGPT controls.");
         if(strict)Check(n<=1600,L"Accessibility tree too large to verify safely.");
         std::vector<Element> v;for(int i=0;i<std::min(n,1600);++i){
             Element e;if(SUCCEEDED(arr->GetElement(i,e.GetAddressOf()))&&e)v.push_back(e);
+            else if(strict)throw Failure{L"Accessibility tree changed during scan; stopped safely."};
         }
-        if(!strict)log.line(L"UIA descendants: "+std::to_wstring(n)+(n>1600?L" (truncated)":L""));
+        if(!strict)log.line(std::wstring(raw?L"UIA raw descendants: ":L"UIA control descendants: ")+std::to_wstring(n)+(n>1600?L" (truncated)":L""));
         return v;
+    }
+    Element FromWindow(HWND hwnd){
+        Element e;automation->ElementFromHandle(hwnd,e.GetAddressOf());return e;
+    }
+    int Documents(const Element& e,bool raw=false){
+        if(!e)return -1;
+        try{
+            int n=Type(e)==UIA_DocumentControlTypeId&&Visible(e)?1:0;
+            for(auto& x:Scan(e,true,raw))if(Type(x)==UIA_DocumentControlTypeId&&Visible(x))++n;
+            return n;
+        }catch(const Failure& f){log.line(f.message);return -1;}
+    }
+    void DiscoverRenderer(){
+        log.line(L"V0.1.2 renderer probe (read-only accessibility requests).");
+        EnumChildWindows(window,EnumAppChild,reinterpret_cast<LPARAM>(&children));
+        log.line(L"Child HWNDs: "+std::to_wstring(children.size())+(children.size()>=128?L" (capped)":L""));
+        for(auto& c:children){
+            DWORD pid=0;GetWindowThreadProcessId(c.hwnd,&pid);
+            log.line(L"HWND class="+c.klass+L" pid="+std::to_wstring(pid)+L" visible="+std::to_wstring(IsWindowVisible(c.hwnd)!=FALSE));
+        }
+        auto initial=Documents(root);
+        log.line(L"Outer UIA documents before MSAA request: "+std::to_wstring(initial));
+        // Normal accessibility requests can activate Chromium's previously dormant renderer.
+        std::vector<HWND> probe{window};
+        for(auto& c:children)if(RendererClass(c.klass)&&probe.size()<5)probe.push_back(c.hwnd);
+        std::vector<ComPtr<IAccessible>> accessible;
+        for(auto hwnd:probe)if(auto a=RequestMsaa(hwnd,log)){
+            log.line(std::wstring(L"Root IAccessible2 probe: ")+(HasIA2(a)?L"supported":L"not exposed"));
+            long count=0;a->get_accChildCount(&count);
+            log.line(L"MSAA initial root child count: "+std::to_wstring(count));
+            accessible.push_back(a);
+        }
+        std::this_thread::sleep_for(700ms);
+        // Requery once an accessibility client has connected; re-enumerate newly exposed child HWNDs.
+        children.clear();EnumChildWindows(window,EnumAppChild,reinterpret_cast<LPARAM>(&children));
+        auto outer=FromWindow(window);
+        if(outer)root=outer;
+        int outerDocs=Documents(root);
+        log.line(L"Outer UIA documents after MSAA request: "+std::to_wstring(outerDocs));
+        log.line(L"Outer UIA raw documents: "+std::to_wstring(Documents(root,true)));
+        Element uniqueRenderer;int renderersWithDocs=0;
+        for(auto& c:children)if(RendererClass(c.klass)){
+            if(std::find(probe.begin(),probe.end(),c.hwnd)==probe.end()&&probe.size()<5){
+                probe.push_back(c.hwnd);if(auto a=RequestMsaa(c.hwnd,log))accessible.push_back(a);
+            }
+            auto candidate=FromWindow(c.hwnd);if(!candidate){if(IsWindowVisible(c.hwnd))renderersWithDocs+=2;log.line(L"Renderer UIA root unavailable.");continue;}
+            int n=Documents(candidate);
+            log.line(L"Renderer UIA documents: "+std::to_wstring(n)+L"; raw: "+std::to_wstring(Documents(candidate,true)));
+            if(IsWindowVisible(c.hwnd)){
+                if(n==1){uniqueRenderer=candidate;++renderersWithDocs;}
+                else if(n>1||n<0)renderersWithDocs+=2;
+            }
+        }
+        for(auto& a:accessible){
+            VARIANT own;VariantInit(&own);own.vt=VT_I4;own.lVal=CHILDID_SELF;
+            MsaaBudget budget;MsaaNode(a,own,0,budget,log,true);
+            log.line(L"MSAA nodes="+std::to_wstring(budget.nodes)+L" documents="+std::to_wstring(budget.documents)+
+                L" IA2 root/document objects="+std::to_wstring(budget.ia2Objects)+(budget.truncated?L" (capped)":L""));
+        }
+        // Only the original control tree or one uniquely identified visible renderer is eligible for the existing UIA route.
+        if(outerDocs==0&&renderersWithDocs==1){root=uniqueRenderer;log.line(L"Selected unique renderer UIA root.");}
+        else log.line(L"Retaining outer UIA root.");
+        if(outerDocs==0&&renderersWithDocs!=1)log.line(L"No unique UIA document found; scheduled route will stop safely.");
     }
     void Dump(){
         log.line(L"Local diagnostic: interactive labels may include private project/chat names. No composer values or transcript text recorded.");
-        for(auto& e:Scan(root,false)){
+        auto controls=Scan(root,false);
+        bool document=Type(root)==UIA_DocumentControlTypeId;
+        for(auto& e:controls)document|=Type(e)==UIA_DocumentControlTypeId;
+        if(!document){log.line(L"No control-view document; listing raw-view controls for diagnosis only.");controls=Scan(root,false,true);}
+        controls.insert(controls.begin(),root);
+        for(auto& e:controls){
             auto t=Type(e);
             if(t!=UIA_ButtonControlTypeId&&t!=UIA_HyperlinkControlTypeId&&t!=UIA_EditControlTypeId&&
                 t!=UIA_DocumentControlTypeId&&t!=UIA_MenuItemControlTypeId&&t!=UIA_ListItemControlTypeId&&
@@ -135,8 +290,9 @@ struct Desktop {
     }
     bool Current(const ChatUrl& wanted){
         int docs=0,matched=0;
-        for(auto& e:Scan(root))if(Type(e)==UIA_DocumentControlTypeId&&Visible(e)){
-            if(auto u=Url(e)){++docs;if(SameTarget(*u,wanted))++matched;}
+        auto elements=Scan(root);elements.insert(elements.begin(),root);
+        for(auto& e:elements)if(Type(e)==UIA_DocumentControlTypeId&&Visible(e)){
+            ++docs;if(auto u=Url(e);u&&SameTarget(*u,wanted))++matched;
         }
         return docs==1&&matched==1;
     }
@@ -210,7 +366,11 @@ Result RunDesktopJob(const Job& job){
             Check(old&&old->empty(),L"Cannot verify empty app composer; no draft changed.");
             auto pattern=Pattern<IUIAutomationValuePattern>(edit,UIA_ValuePatternId);
             BOOL ro=TRUE;Check(pattern&&SUCCEEDED(pattern->get_CurrentIsReadOnly(&ro))&&!ro,L"Composer does not support writable UIA Value.");
-            Check(SUCCEEDED(pattern->SetValue(job.task.prompt.c_str())),L"Cannot insert prompt; inspect draft.");
+            BSTR bstr=SysAllocString(job.task.prompt.c_str());
+            Check(bstr!=nullptr,L"Cannot allocate prompt BSTR.");
+            HRESULT setHr=pattern->SetValue(bstr);
+            SysFreeString(bstr);
+            Check(SUCCEEDED(setHr),L"Cannot insert prompt; inspect draft.");
             auto entered=Value(d.Composer());Check(entered&&*entered==job.task.prompt,L"App draft not verified; left unsent.");
             auto send=d.Unique(d.Scan(d.root),[](auto& e){auto n=Name(e);return Type(e)==UIA_ButtonControlTypeId&&(n==L"Send prompt"||n==L"Send message"||n==L"Send");});
             auto invoke=Pattern<IUIAutomationInvokePattern>(send,UIA_InvokePatternId);

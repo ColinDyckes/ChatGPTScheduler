@@ -1,6 +1,6 @@
 # ChatGPT Scheduler for Windows
 
-**0.1.1 — experimental Windows app backend; Windows build/runtime verification pending.**
+**0.1.2 — renderer accessibility diagnostics and system-DPI layout; Windows build/runtime verification pending.**
 
 Native C++20 / MFC document-view application with true overlapping MDI child windows and a dockable project tree. It is an independent utility, not an official ChatGPT or OpenAI product.
 
@@ -10,9 +10,11 @@ Open `ChatGPTScheduler.sln` in Visual Studio 2026 with **Desktop development wit
 
 If using VS 2022, retarget the solution/toolset to v143 after installing its MFC component. C++/WinRT is used only for native Windows JSON parsing; no CLR, C#, .NET, Node, Python or external scripting engine is needed. No JavaScript is injected into the browser. The app uses native WinHTTP and Chromium DevTools Protocol (CDP).
 
-## Experimental desktop app backend (0.1.1)
+## Experimental desktop app backend (0.1.2)
 
 Open the installed ChatGPT Windows app normally, signed in, with its main window restored and companion window closed. Choose **Browser > Inspect ChatGPT app** to capture accessible controls, roles, names and supported patterns without sending anything. The local UTF-8 report is `%LOCALAPPDATA%\ChatGPTScheduler\DesktopAppDiagnostic.txt`; it is replaced per inspection/app job. Review it before sharing because interactive labels may contain private project/chat names. It does not record composer values or transcript text.
+
+V0.1.2 enumerates child HWNDs, requests MSAA client accessibility using the standard API (which sends WM_GETOBJECT), probes IAccessible2 availability, reports raw/control UIA trees and may select a unique visible renderer UIA document when the top-level frame has none. MSAA and IA2 are diagnostic only, not used to send. The project form uses system-DPI-scaled dimensions and scroll extents for 100–200% desktop scaling.
 
 Select **ChatGPT Windows app (experimental)** in the per-project backend dropdown. The existing Edge/Chrome settings remain compatible. Start with a specific project-scoped conversation URL. Scheduling uses native Windows UI Automation and verifies the exposed document URL and exact labelled model/effort, empty composer, exact draft, and unique Send Invoke pattern. Latest requires a project-scoped link in the main landmark. If UIA cannot expose these signals, the run stops safely. No automatic sign-in, password handling, security challenge bypass, coordinate clicks or input injection. The first version uses an already-running restored app and requires an unlocked desktop. If Send is invoked, delivery is marked Uncertain until inspected manually; never automatically retried. This backend is deliberately experimental and not validated on Windows yet.
 
