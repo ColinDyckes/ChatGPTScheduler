@@ -1,0 +1,6 @@
+ChatGPT Scheduler for Windows
+Copyright (c) 2026 WastedRhythm
+
+Current source licence: GPL-3.0-only. See LICENSE.
+
+The initial public source commit faae6e74ae73abb47519f9199ca18889ce87a2f0 was published under MIT. Those existing permissions are not withdrawn; the original licence is preserved in Git history. New project revisions are released under GPLv3 only unless the copyright holder states otherwise. The Microsoft MFC/Windows SDK libraries and installed browsers are not covered by the project's licence.

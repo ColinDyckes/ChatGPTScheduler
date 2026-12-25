@@ -41,4 +41,10 @@ There are no real project names, account identifiers, URLs, tokens, credentials,
 
 The portable URL validation, delay parsing and recovery tests are in `tests/core_tests.cpp`. Run with any C++20 compiler (e.g. `g++ -std=c++20 tests/core_tests.cpp -o core_tests && ./core_tests`, or `cl /std:c++20 /EHsc tests\core_tests.cpp` from a Visual Studio developer command prompt). Windows build, MFC layout, persistence and live browser operation are not yet verified.
 
-The original source is MIT licensed. The Microsoft MFC/SDK runtime and installed browsers remain subject to their respective terms.
+## Licence
+
+Copyright (c) 2026 WastedRhythm.
+
+The project source at this revision and subsequent GPL-licensed revisions is released under the **GNU General Public License, version 3 only (GPL-3.0-only)**. See [LICENSE](LICENSE). Distributed modified versions must comply with the GPL, including its corresponding-source and same-licence requirements. See [NOTICE](NOTICE) for the licensing history.
+
+The Windows SDK, Microsoft MFC runtime, and installed browsers are separate third-party components under their respective licences; they are not relicensed by this project. Before distributing compiled executables or bundling Microsoft libraries, confirm applicable GPLv3 System Library treatment or any needed linking permission and Microsoft redistribution terms. No compiled executable is distributed in this source candidate.
