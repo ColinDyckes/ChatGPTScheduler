@@ -7,6 +7,7 @@
 #include <afxcontrolbars.h>
 #include <afxdlgs.h>
 #include <afxdialogex.h>
+#include <afxmdiclientareawnd.h>
 #include <afxvisualmanagerwindows.h>
 #include <shellapi.h>
 #include <chrono>
@@ -265,8 +266,18 @@ protected:
         UINT indicators[]={ID_SEPARATOR};
         if(!status.Create(this)||!status.SetIndicators(indicators,1))return -1;
         if(!pane.Create(L"Projects",this,CRect(0,0,Px(m_hWnd,250),Px(m_hWnd,600)),TRUE,ID_PROJECTS_PANE,WS_CHILD|WS_VISIBLE|WS_CLIPSIBLINGS|WS_CLIPCHILDREN|CBRS_LEFT))return -1;
-        pane.EnableDocking(CBRS_ALIGN_ANY);DockPane(&pane);Status(L"Ready — open a project to begin");
-        UiTrace("Scheduler V0.1.15 startup");
+        pane.EnableDocking(CBRS_ALIGN_ANY);DockPane(&pane);
+        // Native MFC tab groups retain genuine document/view and child frames.
+        CMDITabInfo tabInfo;
+        tabInfo.m_style=CMFCTabCtrl::STYLE_3D_SCROLLED;
+        tabInfo.m_tabLocation=CMFCTabCtrl::LOCATION_TOP;
+        tabInfo.m_bTabIcons=FALSE;
+        tabInfo.m_bTabCloseButton=FALSE;
+        tabInfo.m_bActiveTabCloseButton=TRUE;
+        tabInfo.m_bDocumentMenu=TRUE;
+        EnableMDITabbedGroups(TRUE,tabInfo);
+        Status(L"Ready — open a project to begin");
+        UiTrace("Scheduler V0.1.16 startup");
         if(!SetTimer(kSchedulerTimer,500,nullptr))return -1;return 0;
     }
     afx_msg void OnTimer(UINT_PTR id){
@@ -666,7 +677,7 @@ void SchedulerApp::DeleteProject(uint64_t id){
     }
     Refresh();
 }
-void SchedulerApp::About(){Message(L"ChatGPT Scheduler 0.1.15\nNative C++20 / MFC MDI.\nIsolated Edge/Chrome and experimental ChatGPT Windows app UI Automation.\nNo credentials stored by the scheduler.");}
+void SchedulerApp::About(){Message(L"ChatGPT Scheduler 0.1.16\nNative C++20 / MFC MDI.\nIsolated Edge/Chrome and experimental ChatGPT Windows app UI Automation.\nNo credentials stored by the scheduler.");}
 void SchedulerApp::InspectApp(){AppDiagnostic(false,false);}
 void SchedulerApp::InspectAppDelayed(){
     if(AfxMessageBox(L"After clicking OK, switch to ChatGPT and open the model slider or model list within five seconds. Leave it open while the read-only inspection runs.",MB_OKCANCEL|MB_ICONINFORMATION)==IDOK)AppDiagnostic(false,false,true);

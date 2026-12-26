@@ -77,10 +77,7 @@ BEGIN
  END
  POPUP "&Window"
  BEGIN
-  MENUITEM "&Cascade", ID_WINDOW_CASCADE
-  MENUITEM "Tile &horizontal", ID_WINDOW_TILE_HORZ
-  MENUITEM "Tile &vertical", ID_WINDOW_TILE_VERT
-  MENUITEM "Arrange &icons", ID_WINDOW_ARRANGE
+  MENUITEM "&Close active tab", ID_FILE_CLOSE
  END
  POPUP "&Help"
  BEGIN
@@ -113,8 +110,8 @@ BEGIN
 END
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 0,1,15,0
- PRODUCTVERSION 0,1,15,0
+ FILEVERSION 0,1,16,0
+ PRODUCTVERSION 0,1,16,0
  FILEFLAGSMASK VS_FFI_FILEFLAGSMASK
 #ifdef _DEBUG
  FILEFLAGS VS_FF_DEBUG
@@ -129,9 +126,9 @@ VS_VERSION_INFO VERSIONINFO
    BLOCK "040904b0"
    BEGIN
     VALUE "FileDescription", "ChatGPT Scheduler"
-    VALUE "FileVersion", "0.1.15"
+    VALUE "FileVersion", "0.1.16"
     VALUE "ProductName", "ChatGPT Scheduler"
-    VALUE "ProductVersion", "0.1.15"
+    VALUE "ProductVersion", "0.1.16"
    END
   END
   BLOCK "VarFileInfo"

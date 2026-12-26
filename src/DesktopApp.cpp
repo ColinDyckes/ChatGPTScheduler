@@ -571,11 +571,62 @@ struct Desktop {
         Check(p&&KnownDefault(DefaultAction(e)),L"No verified UIA or MSAA default action.");
         Check(SUCCEEDED(p->DoDefaultAction()),L"MSAA navigation action failed.");
     }
+    bool HasExpansionState(const Element& e){
+        if(auto p=Pattern<IUIAutomationExpandCollapsePattern>(e,UIA_ExpandCollapsePatternId)){
+            ExpandCollapseState state{};
+            if(SUCCEEDED(p->get_CurrentExpandCollapseState(&state))&&
+               (state==ExpandCollapseState_Expanded||state==ExpandCollapseState_Collapsed))return true;
+        }
+        if(auto state=LegacyState(e))return (*state&(STATE_SYSTEM_EXPANDED|STATE_SYSTEM_COLLAPSED))!=0;
+        return false;
+    }
     Element ProjectsButton(){
-        return Unique(Scan(root),[](auto& e){return Type(e)==UIA_ButtonControlTypeId&&Name(e)==L"Projects"&&Class(e).find(L"group/section-toggle")!=std::wstring::npos;});
+        auto all=Scan(root,true,true);
+        ComPtr<IUIAutomationTreeWalker> walker;
+        Check(SUCCEEDED(automation->get_RawViewWalker(walker.GetAddressOf()))&&walker,L"Raw sidebar tree walker unavailable.");
+        std::vector<Element> matches;
+        auto add=[&](const Element& e){
+            if(std::none_of(matches.begin(),matches.end(),[&](const auto& old){return SameElement(old,e);}))matches.push_back(e);
+        };
+        for(auto& e:all){
+            if(!Visible(e)||Name(e)!=L"Projects")continue;
+            Element current=e;
+            // Resolve a text label to its closest actionable expandable ancestor.
+            // Never use a distant container or infer expansion from the title alone.
+            for(int depth=0;current&&depth<=3;++depth){
+                if(SameElement(current,root))break;
+                auto type=Type(current);
+                if((type==UIA_ButtonControlTypeId||type==UIA_TreeItemControlTypeId||type==UIA_GroupControlTypeId)&&
+                   Visible(current)&&Enabled(current)){
+                    const bool namedToggle=depth==0&&type==UIA_ButtonControlTypeId&&Class(current).find(L"group/section-toggle")!=std::wstring::npos;
+                    if(namedToggle||HasExpansionState(current)){add(current);break;}
+                    if(type==UIA_ButtonControlTypeId||type==UIA_TreeItemControlTypeId)break;
+                }
+                Element parent;
+                if(FAILED(walker->GetParentElement(current.Get(),parent.GetAddressOf())))break;
+                current=parent;
+            }
+        }
+        log.line(L"Raw Projects expansion-control matches: "+std::to_wstring(matches.size()));
+        Check(matches.size()==1,L"No unique expandable Projects header exposed.");
+        return matches.front();
+    }
+    bool OpenSidebarIfClosed(){
+        std::vector<Element> matches;
+        for(auto& e:Scan(root,true,true)){
+            if(!Visible(e)||!Enabled(e)||Type(e)!=UIA_ButtonControlTypeId)continue;
+            auto label=Name(e);
+            if(label==L"Open sidebar"||label==L"Expand sidebar")matches.push_back(e);
+        }
+        log.line(L"Explicit open-sidebar controls: "+std::to_wstring(matches.size()));
+        if(matches.size()!=1)return false;
+        Check(Foreground(),L"ChatGPT lost foreground before sidebar expansion.");
+        InvokeNavigation(matches.front());
+        std::this_thread::sleep_for(500ms);return true;
     }
     bool ExpandProjects(bool explicitProbe=false){
         auto e=ProjectsButton();
+        Check(Foreground(),L"ChatGPT lost foreground before Projects expansion.");
         if(auto p=Pattern<IUIAutomationExpandCollapsePattern>(e,UIA_ExpandCollapsePatternId)){
             ExpandCollapseState state{};if(SUCCEEDED(p->get_CurrentExpandCollapseState(&state))){
                 if(state==ExpandCollapseState_Expanded)return false;
@@ -586,7 +637,7 @@ struct Desktop {
             if(*state&STATE_SYSTEM_EXPANDED)return false;
             if(*state&STATE_SYSTEM_COLLAPSED){InvokeNavigation(e);return true;}
         }
-        if(explicitProbe){
+        if(explicitProbe&&Type(e)==UIA_ButtonControlTypeId&&Name(e)==L"Projects"&&Class(e).find(L"group/section-toggle")!=std::wstring::npos){
             log.line(L"Projects expansion state unavailable; user-requested single toggle for inspection.");
             InvokeNavigation(e);return true;
         }
@@ -615,27 +666,38 @@ struct Desktop {
         if(Current(target))return;
         auto findTarget=[&](const auto& all){
             std::vector<Element> matches;
-            for(auto& e:all)if(Visible(e)&&Enabled(e)&&(Type(e)==UIA_HyperlinkControlTypeId||(Type(e)==UIA_ButtonControlTypeId&&Sidebar(e))))
+            for(auto& e:all)if(Visible(e)&&Enabled(e)&&(Type(e)==UIA_HyperlinkControlTypeId||
+               ((Type(e)==UIA_ButtonControlTypeId||Type(e)==UIA_TreeItemControlTypeId)&&Sidebar(e))))
                 if(auto u=Url(e);u&&SameTarget(*u,target))matches.push_back(e);
             return matches;
         };
-        auto matches=findTarget(Scan(root));
-        if(matches.empty()){try{if(ExpandProjects()){std::this_thread::sleep_for(500ms);matches=findTarget(Scan(root));}}catch(const Failure& f){log.line(f.message);}}
+        // Raw view includes nested navigation elements omitted from control view.
+        // A scoped URL on the actionable element is still mandatory.
+        auto matches=findTarget(Scan(root,true,true));
+        if(matches.empty()){
+            if(OpenSidebarIfClosed())matches=findTarget(Scan(root,true,true));
+            if(matches.empty())try{if(ExpandProjects()){
+                std::this_thread::sleep_for(500ms);matches=findTarget(Scan(root,true,true));
+            }}catch(const Failure& f){log.line(f.message);}
+        }
         log.line(L"Exact accessible scoped navigation matches: "+std::to_wstring(matches.size()));
         Check(matches.size()==1,L"No unique accessible scoped conversation/project link; identity not verified.");
         Check(Foreground(),L"ChatGPT lost foreground before navigation.");
-        InvokeNavigation(matches[0]);for(int i=0;i<15;++i){std::this_thread::sleep_for(400ms);Check(Foreground(),L"ChatGPT lost foreground during navigation.");if(Current(target))return;}
+        // Re-read target evidence on the exact action element, no title-only navigation.
+        auto candidate=matches.front();auto confirm=Url(candidate);
+        Check(confirm&&SameTarget(*confirm,target)&&Visible(candidate)&&Enabled(candidate),L"Scoped target changed before navigation.");
+        InvokeNavigation(candidate);for(int i=0;i<15;++i){std::this_thread::sleep_for(400ms);Check(Foreground(),L"ChatGPT lost foreground during navigation.");if(Current(target))return;}
         throw Failure{L"Cannot verify current app document URL after navigation."};
     }
     Element MainContent(){
-        return Unique(Scan(root),[](auto& e){
+        return Unique(Scan(root,true,true),[](auto& e){
             VARIANT v;VariantInit(&v);HRESULT hr=e->GetCurrentPropertyValue(UIA_LandmarkTypePropertyId,&v);
             bool match=SUCCEEDED(hr)&&v.vt==VT_I4&&v.lVal==UIA_MainLandmarkTypeId;VariantClear(&v);return match;
         });
     }
     ChatUrl Latest(const ChatUrl& project){
         Navigate(project);
-        for(auto& e:Scan(MainContent()))if(Type(e)==UIA_HyperlinkControlTypeId&&Visible(e))
+        for(auto& e:Scan(MainContent(),true,true))if(Type(e)==UIA_HyperlinkControlTypeId&&Visible(e))
             if(auto u=Url(e);u&&!u->conversation.empty()){
                 Check(SameProject(*u,project),L"First displayed conversation link is not scoped to the requested project.");
                 Check(Current(project),L"Project changed during latest-conversation resolution.");
@@ -1180,8 +1242,7 @@ struct Desktop {
             ++sidebarCount;if(exact(Name(e)))matches.push_back(e);
         }
         log.line(L"Visible sidebar buttons: "+std::to_wstring(sidebarCount)+L"; exact configured project-title candidates: "+std::to_wstring(matches.size()));
-        if(!invoke)return; // Preserve existing scheduled route (even diagnostic title matches cannot authorize it).
-        log.line(L"V0.1.15 raw sidebar and IA2 project discovery. No prompt, model or Send.");
+        log.line(L"V0.1.16 raw sidebar and IA2 project discovery. No prompt, model or Send.");
         // The configured title can occur on a text descendant, not on its parent
         // control. Do not log any actual title, URL, identifier or attribute data.
         auto all=Scan(root,true,true);
@@ -1197,7 +1258,7 @@ struct Desktop {
         log.line(L"Raw title matches="+std::to_wstring(rawTitleCount)+L"; Projects labels="+std::to_wstring(projectsHeaders));
         // A collapsed exact Projects-labelled button may be safely expanded
         // during this explicitly requested no-send test. Never toggle unknown state.
-        if(headers.size()==1&&Foreground()){
+        if(invoke&&headers.size()==1&&Foreground()){
             auto header=headers.front();
             auto expand=Pattern<IUIAutomationExpandCollapsePattern>(header,UIA_ExpandCollapsePatternId);
             ExpandCollapseState state{};
@@ -1245,9 +1306,9 @@ struct Desktop {
             if(!(Sidebar(e)&&Visible(e)&&Enabled(e)&&Type(e)==UIA_ButtonControlTypeId))continue;
             if(++rows>40){capped=true;break;}
             bool match=report(e,L"Sidebar row "+std::to_wstring(rows),true);
-            auto children=Scan(e,true,true);
+            auto descendantsOfRow=Scan(e,true,true);
             size_t count=0;
-            for(auto& c:children){
+            for(auto& c:descendantsOfRow){
                 if(++count>24||++descendants>250){capped=true;break;}
                 if(!Visible(c))continue;
                 // Child labels from UIA/MSAA can be exposed even when parent name is empty.
@@ -1267,7 +1328,7 @@ struct Desktop {
                     L"; Projects headers="+std::to_wstring(budget.projects)+(budget.capped?L" (capped)":L""));
             }
         }
-        if(capped||candidates.size()!=1||!Foreground())return;
+        if(!invoke||capped||candidates.size()!=1||!Foreground())return;
         // Re-enumerate the current tree immediately before invoking, and require
         // the same visible, enabled row. This is a manual test only.
         auto candidate=candidates.front();bool stillPresent=false;
@@ -1451,8 +1512,15 @@ Result RunDesktopJob(const Job& job){
             Check(ValidJob(job),L"Invalid project, conversation or task.");
             auto wanted=DefaultSliderTask(job.task.model,job.task.effort);
             Check(wanted.has_value(),L"Task model/reasoning is not one of the five supported Default slider positions.");
-            Desktop d(log);d.BringForeground(false);d.Dump();d.ProbeProjectTitle(job,false);
-            auto target=d.ResolveTarget(job);
+            Desktop d(log);d.BringForeground(false);d.Dump();
+            ChatUrl target;
+            try{target=d.ResolveTarget(job);}
+            catch(const Failure& original){
+                // Collect the same bounded diagnostic after failure, but do not
+                // invoke a title candidate, alter settings, or retry the job.
+                try{d.ProbeProjectTitle(job,false);}catch(const Failure& probe){log.line(probe.message);}
+                throw original;
+            }
             auto edit=d.WaitDiagnosticComposer({},L"scheduled target");
             Check(d.Current(target)&&d.Foreground()&&ReadComposer(edit,log,L"scheduled initial").Is(L"")&&d.DiagnosticSendState(false),
                 L"Target or empty app composer not verified; no settings or draft changed.");
