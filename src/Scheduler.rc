@@ -18,6 +18,7 @@ BEGIN
   MENUITEM "Inspect ChatGPT &app", ID_APP_INSPECT
   MENUITEM "Inspect app after 5 seconds (read-only)", ID_APP_INSPECT_DELAYED
   MENUITEM "Discover models and efforts (no send)", ID_APP_DISCOVER_MODELS
+  MENUITEM "Test automatic slider (no send)", ID_APP_TEST_SLIDER
   MENUITEM "Inspect app &menus (no send)", ID_APP_INSPECT_MENUS
   MENUITEM "Test app &composer (no send)", ID_APP_TEST_COMPOSER
  END
@@ -66,6 +67,7 @@ BEGIN
   MENUITEM "Inspect ChatGPT &app", ID_APP_INSPECT
   MENUITEM "Inspect app after 5 seconds (read-only)", ID_APP_INSPECT_DELAYED
   MENUITEM "Discover models and efforts (no send)", ID_APP_DISCOVER_MODELS
+  MENUITEM "Test automatic slider (no send)", ID_APP_TEST_SLIDER
   MENUITEM "Inspect app &menus (no send)", ID_APP_INSPECT_MENUS
   MENUITEM "Test app &composer (no send)", ID_APP_TEST_COMPOSER
  END
@@ -111,8 +113,8 @@ BEGIN
 END
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 0,1,9,0
- PRODUCTVERSION 0,1,9,0
+ FILEVERSION 0,1,10,0
+ PRODUCTVERSION 0,1,10,0
  FILEFLAGSMASK VS_FFI_FILEFLAGSMASK
 #ifdef _DEBUG
  FILEFLAGS VS_FF_DEBUG
@@ -127,9 +129,9 @@ VS_VERSION_INFO VERSIONINFO
    BLOCK "040904b0"
    BEGIN
     VALUE "FileDescription", "ChatGPT Scheduler"
-    VALUE "FileVersion", "0.1.9"
+    VALUE "FileVersion", "0.1.10"
     VALUE "ProductName", "ChatGPT Scheduler"
-    VALUE "ProductVersion", "0.1.9"
+    VALUE "ProductVersion", "0.1.10"
    END
   END
   BLOCK "VarFileInfo"

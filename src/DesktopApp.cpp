@@ -314,7 +314,7 @@ struct Desktop {
         }catch(const Failure& f){log.line(f.message);return -1;}
     }
     void DiscoverRenderer(){
-        log.line(L"V0.1.9 renderer probe (read-only accessibility requests).");
+        log.line(L"V0.1.10 renderer probe (read-only accessibility requests).");
         EnumChildWindows(window,EnumAppChild,reinterpret_cast<LPARAM>(&children));
         log.line(L"Child HWNDs: "+std::to_wstring(children.size())+(children.size()>=128?L" (capped)":L""));
         for(auto& c:children){
@@ -366,7 +366,7 @@ struct Desktop {
         if(outerDocs==0&&renderersWithDocs!=1)log.line(L"No unique UIA document found; scheduled route will stop safely.");
     }
     void Dump(bool raw=false,bool menuDetails=false){
-        log.line(L"V0.1.9 privacy-filtered diagnostic; unknown labels, addresses and transcript text omitted.");
+        log.line(L"V0.1.10 privacy-filtered diagnostic; unknown labels, addresses and transcript text omitted.");
         auto controls=Scan(root,false,raw);
         bool document=Type(root)==UIA_DocumentControlTypeId;
         for(auto& e:controls)document|=Type(e)==UIA_DocumentControlTypeId;
@@ -638,6 +638,15 @@ struct Desktop {
         if(*state==expanded)return;
         ModelGuard(editor);
         auto picker=ModelPicker();
+        HRESULT focusHr=picker->SetFocus();
+        log.line(L"Picker SetFocus HRESULT="+std::to_wstring(static_cast<long>(focusHr)));
+        std::this_thread::sleep_for(150ms);
+        ModelGuard(editor);
+        state=PickerExpanded();Check(state.has_value(),L"Picker state unavailable after focus.");
+        if(*state==expanded){log.line(L"Picker reached requested state after focus.");return;}
+        picker=ModelPicker();
+        BOOL focused=FALSE;HRESULT focusRead=picker->get_CurrentHasKeyboardFocus(&focused);
+        log.line(SUCCEEDED(focusRead)?(focused?L"Picker keyboard focus verified.":L"Picker keyboard focus not reported."):L"Picker focus state unavailable.");
         // Chromium accepted Collapse in V0.1.8 without updating the popup.
         // Prefer the exact picker button's directional/default action instead.
         auto legacy=Pattern<IUIAutomationLegacyIAccessiblePattern>(picker,UIA_LegacyIAccessiblePatternId);
@@ -662,7 +671,7 @@ struct Desktop {
         log.line(L"Picker action HRESULT="+std::to_wstring(static_cast<long>(hr)));
         Check(SUCCEEDED(hr),L"Model picker action failed.");
         // A single UI action, followed solely by bounded read-only state checks.
-        for(int i=0;i<10;++i){
+        for(int i=0;i<25;++i){
             std::this_thread::sleep_for(200ms);
             Check(Foreground(),L"ChatGPT lost foreground while waiting for picker.");
             try{state=PickerExpanded();}catch(const Failure&){state.reset();}
@@ -674,8 +683,8 @@ struct Desktop {
         auto expanded=PickerExpanded();Check(expanded.has_value(),L"Model picker state unavailable.");
         if(*expanded){
             auto menu=NamedModelMenu();
-            auto children=Scan(menu);
-            if(std::any_of(children.begin(),children.end(),[](auto& e){return Visible(e)&&Enabled(e)&&Type(e)==UIA_MenuItemControlTypeId&&Name(e)==L"Select model";}))return menu;
+            auto menuChildren=Scan(menu);
+            if(std::any_of(menuChildren.begin(),menuChildren.end(),[](auto& e){return Visible(e)&&Enabled(e)&&Type(e)==UIA_MenuItemControlTypeId&&Name(e)==L"Select model";}))return menu;
             TogglePicker(editor,false);
         }
         TogglePicker(editor,true);
@@ -710,8 +719,8 @@ struct Desktop {
             if(std::any_of(rows.begin(),rows.end(),[](auto& x){return x.name==L"Default";})){
                 bool olderExpanded=false;
                 for(auto& e:Scan(menu))if(Visible(e)&&Type(e)==UIA_MenuItemControlTypeId&&Name(e)==L"Older models"){
-                    auto p=Pattern<IUIAutomationExpandCollapsePattern>(e,UIA_ExpandCollapsePatternId);ExpandCollapseState state{};
-                    olderExpanded=p&&SUCCEEDED(p->get_CurrentExpandCollapseState(&state))&&state==ExpandCollapseState_Expanded;
+                    auto p=Pattern<IUIAutomationExpandCollapsePattern>(e,UIA_ExpandCollapsePatternId);ExpandCollapseState olderState{};
+                    olderExpanded=p&&SUCCEEDED(p->get_CurrentExpandCollapseState(&olderState))&&olderState==ExpandCollapseState_Expanded;
                 }
                 if(!olderExpanded)return menu;
             }
@@ -748,7 +757,7 @@ struct Desktop {
         auto i=std::find_if(rows.begin(),rows.end(),[&](auto& x){return x.name==wanted.name;});
         Check(i!=rows.end()&&i->enabled,L"Requested diagnostic model is no longer available.");
         if(!i->selected){
-            ModelGuard(editor);Invoke(i->element);std::this_thread::sleep_for(500ms);
+            ModelGuard(editor);log.line(L"Invoking model radio: "+wanted.name);Invoke(i->element);std::this_thread::sleep_for(500ms);
         }
         rows=ReadModelOptions(OpenModelList(editor,wanted.older),wanted.older);
         Check(std::count_if(rows.begin(),rows.end(),[](auto& x){return x.selected;})==1&&
@@ -808,7 +817,7 @@ struct Desktop {
                 (Pattern<IUIAutomationInvokePattern>(e,UIA_InvokePatternId)?L" Invoke":L"")+
                 (Pattern<IUIAutomationValuePattern>(e,UIA_ValuePatternId)?L" Value":L""));
         }
-        log.line(L"Power Invoke deliberately not used: operation semantics unverified.");
+        log.line(L"Power metadata inspection only; no Invoke in this inspection.");
     }
     std::optional<EffortRange> ReadEffortRange(const Element& menu){
         std::optional<EffortRange> result;
@@ -859,25 +868,104 @@ struct Desktop {
         log.line(L"Verified effort range position: "+std::to_wstring(value));
         PickerLabels();
     }
+    Element WaitForModelPopup(){
+        log.line(L"Waiting up to 30 seconds for ChatGPT foreground and open slider popup, read-only.");
+        auto deadline=std::chrono::steady_clock::now()+30s;
+        do{
+            if(Foreground())try{
+                auto expanded=PickerExpanded();
+                if(expanded&&*expanded){
+                    auto menu=NamedModelMenu();
+                    auto controls=Scan(menu);
+                    int powers=0,chevrons=0;
+                    for(auto& e:controls)if(Visible(e)&&Enabled(e)&&Type(e)==UIA_MenuItemControlTypeId){
+                        auto name=Name(e);if(name==L"Power")++powers;if(name==L"Select model")++chevrons;
+                    }
+                    if(powers==1&&chevrons==1){
+                        log.line(L"Foreground slider popup verified; beginning test.");
+                        return menu;
+                    }
+                }
+            }catch(const Failure&){/* transient UIA tree while user opens the popup */}
+            std::this_thread::sleep_for(250ms);
+        }while(std::chrono::steady_clock::now()<deadline);
+        throw Failure{L"Timed out waiting for the open slider popup; no settings changed."};
+    }
+    void TestSlider(){
+        log.line(L"*** Automatic slider popup diagnostic. No chevron, prompt or Send.");
+        if(!Foreground()){
+            BOOL raised=SetForegroundWindow(window);
+            log.line(raised?L"SetForegroundWindow returned true.":L"SetForegroundWindow returned false; bring ChatGPT forward if needed.");
+        }
+        auto deadline=std::chrono::steady_clock::now()+15s;
+        while(!Foreground()&&std::chrono::steady_clock::now()<deadline)std::this_thread::sleep_for(200ms);
+        Check(Foreground(),L"ChatGPT did not reach foreground; no picker action.");
+        log.line(L"ChatGPT foreground verified.");
+        auto editor=WaitDiagnosticComposer({},L"Slider test");
+        ModelGuard(editor);
+        auto originalLabels=PickerLabels();
+        auto wasOpen=PickerExpanded();
+        Check(wasOpen.has_value(),L"Initial picker expansion state unavailable.");
+        log.line(*wasOpen?L"Picker initially expanded.":L"Picker initially collapsed.");
+        if(!*wasOpen){
+            try{TogglePicker(editor,true);}
+            catch(const Failure& f){
+                log.line(f.message);
+                log.line(L"*** Failed-open control view (read-only)");
+                Dump(false,true);Dump(true,true);throw;
+            }
+        }
+        auto menu=NamedModelMenu();
+        auto controls=Scan(menu);
+        int powers=0,chevrons=0;
+        for(auto& e:controls)if(Visible(e)&&Enabled(e)&&Type(e)==UIA_MenuItemControlTypeId){
+            auto name=Name(e);if(name==L"Power")++powers;if(name==L"Select model")++chevrons;
+        }
+        Check(powers==1&&chevrons==1,L"Expanded picker is not the verified slider popup; no setting changed.");
+        log.line(L"Slider popup verified; no chevron invoked.");
+        auto range=ReadEffortRange(menu);
+        if(range){
+            auto next=std::find_if(range->positions.begin(),range->positions.end(),[&](double v){return std::abs(v-range->current)>1e-6;});
+            Check(next!=range->positions.end()&&!originalLabels.empty(),L"Cannot verify original effort or alternative position; no setting changed.");
+            log.line(L"Testing one verified discrete position, then restoring original.");
+            SetDiagnosticEffort(editor,*range,*next);
+            SetDiagnosticEffort(editor,*range,range->current);
+            Check(PickerLabels()==originalLabels,L"Original picker labels not restored; inspect manually.");
+            log.line(L"Original slider value and labels restored.");
+        }else{
+            log.line(L"No exposed writable discrete slider; no effort change attempted.");
+        }
+        log.line(L"*** Open slider control view (read-only)");
+        Dump(false,true);Dump(true,true);
+        std::this_thread::sleep_for(3s);
+        if(!*wasOpen){TogglePicker(editor,false);log.line(L"Picker closed and verified.");}
+        log.line(L"No Send attempted.");
+    }
     void DiscoverModels(){
         log.line(L"*** Model discovery. No prompt insertion or Send.");
-        Check(Foreground(),L"Bring ChatGPT to the foreground within five seconds.");
+        auto initialMenu=WaitForModelPopup();
         auto editor=WaitDiagnosticComposer({},L"model discovery");
         auto originalLabels=PickerLabels();
-        auto startRange=ReadEffortRange(FreshEffortMenu(editor));
+        auto startRange=ReadEffortRange(initialMenu);
         auto top=ReadModelOptions(OpenTopModelList(editor),false,true);
-        std::vector<ModelOption> older;bool olderComplete=true;
-        try{older=ReadModelOptions(OpenOlderModelList(editor),true,true);if(older.empty()){olderComplete=false;log.line(L"No older model radio options exposed.");}}
-        catch(const Failure& f){olderComplete=false;log.line(f.message);log.line(L"Older model enumeration incomplete.");}
-        std::vector<ModelOption> models=top;
-        models.insert(models.end(),older.begin(),older.end());
-        Check(std::count_if(models.begin(),models.end(),[](auto& x){return x.selected;})==1,L"Original model selection not uniquely known; no model changes.");
-        ModelOption original=*std::find_if(models.begin(),models.end(),[](auto& x){return x.selected;});
+        std::vector<ModelOption> older;
+        bool olderRead=false,complete=true,restored=false;
+        auto readOlder=[&](){
+            older=ReadModelOptions(OpenOlderModelList(editor),true,true);olderRead=true;
+            if(older.empty()){complete=false;log.line(L"No older model radio options exposed.");}
+        };
+        // If a top model is selected, do not enter the Older submenu until
+        // main model testing is finished. This avoids the previous blocker.
+        auto topSelected=std::count_if(top.begin(),top.end(),[](auto& x){return x.selected;});
+        if(topSelected==0)readOlder();
+        std::vector<ModelOption> known=top;
+        known.insert(known.end(),older.begin(),older.end());
+        Check(std::count_if(known.begin(),known.end(),[](auto& x){return x.selected;})==1,L"Original model selection not uniquely known; no model changes.");
+        ModelOption original=*std::find_if(known.begin(),known.end(),[](auto& x){return x.selected;});
         Check(original.enabled,L"Original model cannot be restored via Invoke; no model changes.");
         log.line(L"Original model: "+original.name);
-        bool complete=olderComplete,restored=false;
-        try{
-            for(auto& model:models){
+        auto sweep=[&](const std::vector<ModelOption>& models){
+            for(const auto& model:models){
                 if(!model.enabled){complete=false;continue;}
                 log.line(L"*** Discovering "+model.name);
                 if(model.name==original.name&&!startRange){
@@ -890,6 +978,11 @@ struct Desktop {
                 for(double v:range->positions)SetDiagnosticEffort(editor,*range,v);
                 SetDiagnosticEffort(editor,*range,range->current);
             }
+        };
+        try{
+            sweep(top);
+            if(!olderRead)readOlder();
+            sweep(older);
         }catch(const Failure& f){complete=false;log.line(f.message);log.line(L"Model/effort sweep stopped; attempting original selection restoration.");}
         try{
             SelectDiagnosticModel(editor,original);
@@ -950,17 +1043,18 @@ struct Desktop {
 
 };
 }
-bool InspectDesktopApp(std::wstring& message,bool menus,bool composer,bool delayed,bool models){
+bool InspectDesktopApp(std::wstring& message,bool menus,bool composer,bool delayed,bool models,bool power){
     try{
         Apartment a;Check(SUCCEEDED(a.hr),L"COM initialization failed.");
-        Log log(models?L"DesktopAppModelDiscovery.txt":delayed?L"DesktopAppForegroundDiagnostic.txt":composer?L"DesktopAppComposerDiagnostic.txt":menus?L"DesktopAppMenuDiagnostic.txt":L"DesktopAppDiagnostic.txt");Check(log.out.good(),L"Cannot open diagnostic file.");
+        Log log(power?L"DesktopAppSliderDiagnostic.txt":models?L"DesktopAppModelDiscovery.txt":delayed?L"DesktopAppForegroundDiagnostic.txt":composer?L"DesktopAppComposerDiagnostic.txt":menus?L"DesktopAppMenuDiagnostic.txt":L"DesktopAppDiagnostic.txt");Check(log.out.good(),L"Cannot open diagnostic file.");
         bool ok=true;try{
-            if(delayed||models){
-                Check(!menus&&!composer&&!(delayed&&models),L"Conflicting diagnostic modes.");
+            Check(static_cast<int>(menus)+static_cast<int>(composer)+static_cast<int>(delayed)+static_cast<int>(models)+static_cast<int>(power)<=1,L"Conflicting diagnostic modes.");
+            if(delayed){
                 log.line(L"Waiting five seconds for foreground model inspection.");std::this_thread::sleep_for(5s);
             }
             Desktop d(log);
-            if(models){d.DiscoverModels();}
+            if(power){d.TestSlider();}
+            else if(models){d.DiscoverModels();}
             else if(delayed){
                 auto fg=GetForegroundWindow();
                 bool foreground=fg&&(fg==d.window||GetAncestor(fg,GA_ROOTOWNER)==d.window);
@@ -968,7 +1062,7 @@ bool InspectDesktopApp(std::wstring& message,bool menus,bool composer,bool delay
                 log.line(L"*** Foreground control view (read-only).");d.Dump(false,true);
                 log.line(L"*** Foreground raw view (read-only).");d.Dump(true,true);
             }else{d.Dump();if(menus)d.InspectMenus();if(composer)d.TestComposer();}
-            message=models?L"Model discovery completed; original settings restored, nothing sent.\n":delayed?L"Foreground inspection complete; no controls changed.\n":composer?L"Composer test completed; empty draft restored, nothing sent.\n":menus?L"Menu inspection completed; dismiss open menus manually.\n":L"Read-only UIA inspection completed.\n"; }
+            message=power?L"Slider popup diagnostic completed; nothing sent. See log for slider availability.\n":models?L"Model discovery completed; original settings restored, nothing sent.\n":delayed?L"Foreground inspection complete; no controls changed.\n":composer?L"Composer test completed; empty draft restored, nothing sent.\n":menus?L"Menu inspection completed; dismiss open menus manually.\n":L"Read-only UIA inspection completed.\n"; }
         catch(const Failure& f){ok=false;log.line(f.message);message=f.message;message+=L"\n";}
         message+=log.path.wstring();return ok;
     }catch(...){message=L"Could not produce UI Automation diagnostic.";return false;}

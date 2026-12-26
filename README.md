@@ -1,6 +1,6 @@
 # ChatGPT Scheduler for Windows
 
-**0.1.9 — model picker transition and Power diagnostics; Windows build/runtime verification pending.**
+**0.1.10 — popup readiness, top-model discovery and separate Power Invoke probe; Windows build/runtime verification pending.**
 
 Native C++20 / MFC document-view application with true overlapping MDI child windows and a dockable project tree. It is an independent utility, not an official ChatGPT or OpenAI product.
 
@@ -10,7 +10,7 @@ Open `ChatGPTScheduler.sln` in Visual Studio 2026 with **Desktop development wit
 
 If using VS 2022, retarget the solution/toolset to v143 after installing its MFC component. C++/WinRT is used only for native Windows JSON parsing; no CLR, C#, .NET, Node, Python or external scripting engine is needed. No JavaScript is injected into the browser. The app uses native WinHTTP and Chromium DevTools Protocol (CDP).
 
-## Experimental desktop app backend (0.1.9)
+## Experimental desktop app backend (0.1.10)
 
 Open the installed ChatGPT Windows app normally, signed in, with its main window restored and companion window closed. Choose **Browser > Inspect ChatGPT app** to capture accessible controls, roles, names and supported patterns without sending anything. The local UTF-8 report is `%LOCALAPPDATA%\ChatGPTScheduler\DesktopAppDiagnostic.txt`; it is replaced per inspection/app job. Review it before sharing because interactive labels may contain private project/chat names. It does not record composer values or transcript text.
 
@@ -64,3 +64,5 @@ V0.1.7: Browser > Inspect app after 5 seconds (read-only). Confirm, switch to Ch
 V0.1.8: Browser > Discover models and efforts (no send). Confirm, foreground ChatGPT and open its model picker within five seconds; do not interact until completion. The explicitly requested diagnostic enumerates the named model menu and Older models, invokes only verified radio choices, checks selection, and tries discrete writable ranges only when uniquely exposed within the model popup. It logs model/effort discovery and attempts to restore the original model and effort; inspect manually if restoration is incomplete. No prompt mutation or Send. Output DesktopAppModelDiscovery.txt. No changes to scheduled execution.
 
 V0.1.9 prefers the exact picker button’s directional/default UIA action, waits for the requested state, and never repeats an uncertain toggle. Model discovery logs the exact Power item’s UIA patterns, bounded value/legacy metadata and raw child controls. Power Invoke is not attempted until its semantics are known. No changes to the scheduled route.
+
+V0.1.10: Browser > Test automatic slider (no send). Start with the ChatGPT picker closed. The scheduler attempts normal Windows foreground activation, waits up to 15 seconds for foreground if necessary, focuses the exact model picker, requests opening once and checks the state and the slider popup. It logs slider properties, tests and restores one alternative position only if a unique writable discrete range and original labels are verified, and attempts to close a popup it opened. If the range is unavailable, no setting is changed. The unknown Power action is not invoked. Output DesktopAppSliderDiagnostic.txt. If foreground activation is denied, switch to ChatGPT but do not open the selector manually. No prompt mutation or Send. The separate model discovery retains a manual 30-second popup readiness wait and tests top model choices before Older models when the original is a main model.
