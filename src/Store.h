@@ -5,7 +5,7 @@
 namespace scheduler {
 struct Store {
     uint64_t nextId=1;
-    mutable bool legacyLoaded=false;
+    mutable unsigned legacyVersion=0;
     std::vector<Project> projects;
     std::vector<Job> jobs;
     Project* Find(uint64_t id);

@@ -277,7 +277,7 @@ protected:
         tabInfo.m_bDocumentMenu=TRUE;
         EnableMDITabbedGroups(TRUE,tabInfo);
         Status(L"Ready — open a project to begin");
-        UiTrace("Scheduler V0.1.16 startup");
+        UiTrace("Scheduler V0.1.17 startup");
         if(!SetTimer(kSchedulerTimer,500,nullptr))return -1;return 0;
     }
     afx_msg void OnTimer(UINT_PTR id){
@@ -317,8 +317,8 @@ END_MESSAGE_MAP()
 class ProjectView:public CScrollView{
     DECLARE_DYNCREATE(ProjectView)
     CFont font;
-    CStatic labels[13], status;
-    CEdit name,projectUrl,chatUrl,taskName,prompt,delay;
+    CStatic labels[14], status;
+    CEdit name,chatgptName,projectUrl,chatUrl,taskName,prompt,delay;
     CComboBox target,browser,task,model,effort,when;
     CDateTimeCtrl datetime;
     CButton saveProject,openBrowser,newTask,saveTask,deleteTask,submit,schedule;
@@ -337,31 +337,32 @@ class ProjectView:public CScrollView{
         const UINT dpi=::GetDpiForWindow(m_hWnd);
         auto d=[&](int n){return MulDiv(n,static_cast<int>(dpi?dpi:96),96);};
         int w=std::max(620,MulDiv(rect.Width(),96,static_cast<int>(dpi?dpi:96)));
-        auto scroll=GetScrollPosition();int f=166,r=w-18,full=r-f;
+        auto scroll=GetScrollPosition();int f=188,r=w-18,full=r-f;
         auto move=[&](CWnd& c,int x,int y,int width,int h){c.MoveWindow(d(x)-scroll.x,d(y)-scroll.y,std::max(1,d(width)),std::max(1,d(h)));};
-        auto field=[&](int i,CWnd& c,int y,int width,int h=30){move(labels[i],18,y+5,143,26);move(c,f,y,width,h);};
+        auto field=[&](int i,CWnd& c,int y,int width,int h=30){move(labels[i],18,y+5,167,26);move(c,f,y,width,h);};
         field(0,name,16,full-121);move(saveProject,r-111,16,111,30);
-        field(1,projectUrl,50,full);field(2,chatUrl,84,full);
-        field(3,target,118,full-155,190);move(openBrowser,r-145,118,145,30);
-        field(4,browser,152,full,180);
-        field(5,task,186,full-242,220);
-        move(newTask,r-234,186,74,30);move(saveTask,r-154,186,74,30);move(deleteTask,r-74,186,74,30);
-        field(6,taskName,220,full);
-        move(labels[7],18,254,143,26);move(prompt,18,282,r-18,90);
-        field(8,model,380,full,180);
-        field(9,effort,414,full,180);
-        field(10,when,448,full,180);
-        field(11,delay,482,180);
-        field(12,datetime,516,std::min(340,full));
-        move(status,18,550,r-18,44);
-        move(schedule,r-254,600,122,36);move(submit,r-122,600,122,36);
+        field(1,chatgptName,50,full);
+        field(2,projectUrl,84,full);field(3,chatUrl,118,full);
+        field(4,target,152,full-155,190);move(openBrowser,r-145,152,145,30);
+        field(5,browser,186,full,180);
+        field(6,task,220,full-242,220);
+        move(newTask,r-234,220,74,30);move(saveTask,r-154,220,74,30);move(deleteTask,r-74,220,74,30);
+        field(7,taskName,254,full);
+        move(labels[8],18,288,143,26);move(prompt,18,316,r-18,90);
+        field(9,model,414,full,180);
+        field(10,effort,448,full,180);
+        field(11,when,482,full,180);
+        field(12,delay,516,180);
+        field(13,datetime,550,std::min(340,full));
+        move(status,18,584,r-18,44);
+        move(schedule,r-254,634,122,36);move(submit,r-122,634,122,36);
         layingOut=false;
     }
     Task CurrentTask(){
         Task t;t.name=Trim(Get(taskName));t.prompt=Get(prompt);t.model=Trim(Get(model));t.effort=Trim(Get(effort));return t;
     }
     Project CurrentProject(){
-        Project p=*P();p.name=Trim(Get(name));p.projectUrl=Trim(Get(projectUrl));p.chatUrl=Trim(Get(chatUrl));
+        Project p=*P();p.name=Trim(Get(name));p.chatgptProjectName=Trim(Get(chatgptName));p.projectUrl=Trim(Get(projectUrl));p.chatUrl=Trim(Get(chatUrl));
         p.delay=Get(delay);p.scheduleMode=when.GetCurSel()==1?1:0;p.selectedTask=taskIndex;CTime date;if(datetime.GetTime(date)==GDT_VALID)p.scheduledDate=date.GetTime();
         p.latest=target.GetCurSel()!=1;p.browser=browser.GetCurSel()==2?Browser::DesktopApp:browser.GetCurSel()==1?Browser::Chrome:Browser::Edge;return p;
     }
@@ -377,7 +378,7 @@ class ProjectView:public CScrollView{
     void SetStatus(const wchar_t* s){status.SetWindowText(s);}
     void LoadProject(){
         auto p=P();if(!ready||!p)return;refreshing=true;
-        Text(name,p->name);Text(projectUrl,p->projectUrl);Text(chatUrl,p->chatUrl);
+        Text(name,p->name);Text(chatgptName,p->chatgptProjectName);Text(projectUrl,p->projectUrl);Text(chatUrl,p->chatUrl);
         target.SetCurSel(p->latest?0:1);browser.SetCurSel(static_cast<int>(p->browser));
         when.SetCurSel(p->scheduleMode);Text(delay,p->delay);
         if(p->scheduledDate>0){CTime date(static_cast<__time64_t>(p->scheduledDate));datetime.SetTime(&date);}
@@ -388,7 +389,7 @@ class ProjectView:public CScrollView{
     void Queue(bool immediate){
         if(!P())return;
         if(!FlushEdits(true))return;auto p=CurrentProject();auto t=CurrentTask();
-        Job j;j.projectId=p.id;j.projectName=p.name;j.name=p.name+L" / "+t.name;if(auto u=ProjectPage(p.projectUrl))j.projectUrl=u->canonical;j.chatUrl=p.chatUrl;j.latest=p.latest;j.browser=p.browser;j.task=std::move(t);j.due=Now();
+        Job j;j.projectId=p.id;j.projectName=p.name;j.chatgptProjectName=p.chatgptProjectName;j.name=p.name+L" / "+t.name;if(auto u=ProjectPage(p.projectUrl))j.projectUrl=u->canonical;j.chatUrl=p.chatUrl;j.latest=p.latest;j.browser=p.browser;j.task=std::move(t);j.due=Now();
         if(Trim(Get(name)).empty()||!ValidTask(j.task)||!ValidJob(j)){Message(L"Configure a valid project, target conversation, prompt, model and reasoning effort first.");return;}
         if(!immediate){
             int mode=when.GetCurSel();
@@ -441,9 +442,9 @@ protected:
         LOGFONTW lf{};const UINT dpi=::GetDpiForWindow(m_hWnd);
         lf.lfHeight=-MulDiv(10,static_cast<int>(dpi?dpi:96),72);
         wcscpy_s(lf.lfFaceName,L"Segoe UI");font.CreateFontIndirect(&lf);
-        const wchar_t* titles[]={L"Project name:",L"Project URL:",L"Conversation URL:",L"Target:",L"Backend:",L"Saved task:",L"Task name:",L"Task command:",L"Model:",L"Reasoning:",L"Schedule mode:",L"Delay (h:m:s):",L"Local date / time:"};
-        for(int i=0;i<13;++i){labels[i].Create(titles[i],WS_CHILD|WS_VISIBLE,CRect(),this);labels[i].SetFont(&font);}
-        AddEdit(name,IDC_PROJECT_NAME);AddEdit(projectUrl,IDC_PROJECT_URL);AddEdit(chatUrl,IDC_CHAT_URL);AddEdit(taskName,IDC_TASK_NAME);AddEdit(prompt,IDC_PROMPT,true);AddEdit(delay,IDC_DELAY);
+        const wchar_t* titles[]={L"Local project name:",L"ChatGPT project name:",L"Project URL:",L"Conversation URL:",L"Target:",L"Backend:",L"Saved task:",L"Task name:",L"Task command:",L"Model:",L"Reasoning:",L"Schedule mode:",L"Delay (h:m:s):",L"Local date / time:"};
+        for(int i=0;i<14;++i){labels[i].Create(titles[i],WS_CHILD|WS_VISIBLE,CRect(),this);labels[i].SetFont(&font);}
+        AddEdit(name,IDC_PROJECT_NAME);AddEdit(chatgptName,IDC_CHATGPT_PROJECT_NAME);AddEdit(projectUrl,IDC_PROJECT_URL);AddEdit(chatUrl,IDC_CHAT_URL);AddEdit(taskName,IDC_TASK_NAME);AddEdit(prompt,IDC_PROMPT,true);AddEdit(delay,IDC_DELAY);
         AddCombo(target,IDC_TARGET);target.AddString(L"Latest (top project conversation)");target.AddString(L"Specific conversation URL");
         AddCombo(browser,IDC_BROWSER);browser.AddString(L"Microsoft Edge");browser.AddString(L"Google Chrome");browser.AddString(L"ChatGPT Windows app (experimental)");
         AddCombo(task,IDC_TASK);AddCombo(model,IDC_MODEL,true);model.AddString(L"GPT-6.2 Sol");model.AddString(L"GPT-6.3 Astra");
@@ -454,7 +455,7 @@ protected:
         AddButton(saveProject,IDC_SAVE_PROJECT,L"Save project");AddButton(openBrowser,IDC_OPEN_BROWSER,L"Open target");AddButton(newTask,IDC_NEW_TASK,L"New");AddButton(saveTask,IDC_SAVE_TASK,L"Save");
         AddButton(deleteTask,IDC_DELETE_TASK,L"Delete");AddButton(submit,IDC_SEND,L"Submit now");AddButton(schedule,IDC_SCHEDULE,L"Schedule");
         status.Create(L"Ready",WS_CHILD|WS_VISIBLE,CRect(),this,IDC_STATUS);status.SetFont(&font);
-        ready=true;SetScrollSizes(MM_TEXT,CSize(Px(m_hWnd,620),Px(m_hWnd,650)));Layout();LoadProject();
+        ready=true;SetScrollSizes(MM_TEXT,CSize(Px(m_hWnd,620),Px(m_hWnd,684)));Layout();LoadProject();
     }
     void OnUpdate(CView*,LPARAM,CObject*)override{LoadProject();}
     void OnDraw(CDC*)override{}
@@ -473,7 +474,7 @@ protected:
     afx_msg void OnOpenBrowser(){
         if(!P()||!FlushEdits(true))return;auto p=CurrentProject();if(p.browser==Browser::DesktopApp){
             if(app.Busy()){Message(L"Wait for the running job before testing navigation.");return;}
-            Job j;j.projectId=p.id;j.projectName=p.name;j.browser=p.browser;j.latest=p.latest;j.chatUrl=p.chatUrl;j.task=CurrentTask();
+            Job j;j.projectId=p.id;j.projectName=p.name;j.chatgptProjectName=p.chatgptProjectName;j.browser=p.browser;j.latest=p.latest;j.chatUrl=p.chatUrl;j.task=CurrentTask();
             if(auto u=ProjectPage(p.projectUrl))j.projectUrl=u->canonical;
             if(!ValidJob(j)){Message(L"Configure a valid project, conversation and task first.");return;}
             try{auto f=std::async(std::launch::async,[j]{std::wstring m;VerifyDesktopTarget(j,m);return m;});Message(f.get());}
@@ -511,6 +512,7 @@ BEGIN_MESSAGE_MAP(ProjectView,CScrollView)
     ON_WM_CTLCOLOR()
     ON_WM_TIMER()
     ON_EN_CHANGE(IDC_PROJECT_NAME,OnFieldChanged)
+    ON_EN_CHANGE(IDC_CHATGPT_PROJECT_NAME,OnFieldChanged)
     ON_EN_CHANGE(IDC_PROJECT_URL,OnFieldChanged)
     ON_EN_CHANGE(IDC_CHAT_URL,OnFieldChanged)
     ON_EN_CHANGE(IDC_TASK_NAME,OnFieldChanged)
@@ -677,7 +679,7 @@ void SchedulerApp::DeleteProject(uint64_t id){
     }
     Refresh();
 }
-void SchedulerApp::About(){Message(L"ChatGPT Scheduler 0.1.16\nNative C++20 / MFC MDI.\nIsolated Edge/Chrome and experimental ChatGPT Windows app UI Automation.\nNo credentials stored by the scheduler.");}
+void SchedulerApp::About(){Message(L"ChatGPT Scheduler 0.1.17\nNative C++20 / MFC MDI.\nIsolated Edge/Chrome and experimental ChatGPT Windows app UI Automation.\nNo credentials stored by the scheduler.");}
 void SchedulerApp::InspectApp(){AppDiagnostic(false,false);}
 void SchedulerApp::InspectAppDelayed(){
     if(AfxMessageBox(L"After clicking OK, switch to ChatGPT and open the model slider or model list within five seconds. Leave it open while the read-only inspection runs.",MB_OKCANCEL|MB_ICONINFORMATION)==IDOK)AppDiagnostic(false,false,true);

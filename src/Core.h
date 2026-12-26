@@ -18,6 +18,7 @@ struct Task {
 struct Project {
     uint64_t id{};
     std::wstring name, projectUrl, chatUrl;
+    std::wstring chatgptProjectName;
     bool latest = true;
     Browser browser = Browser::Edge;
     std::vector<Task> tasks{Task{}};
@@ -36,7 +37,7 @@ struct Job {
     JobState state = JobState::Pending;
     std::wstring message;
     uint64_t projectId=0; // zero in legacy job snapshots
-    std::wstring projectName;
+    std::wstring projectName, chatgptProjectName;
 };
 struct Result { JobState state; std::wstring message; };
 struct ChatUrl {

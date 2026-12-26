@@ -278,7 +278,7 @@ void ProbeMsaaProject(const ComPtr<IAccessible>& a,VARIANT child,int depth,Proje
         BSTR b=nullptr;
         if(SUCCEEDED(a->get_accName(child,&b))&&b&&SysStringLen(b)<=2048){
             auto name=Str(b);b=nullptr;
-            if(DiagnosticTitleMatch(name,job.projectName)||name==L"Projects"){
+            if(DiagnosticTitleMatch(name,job.chatgptProjectName)||name==L"Projects"){
                 bool projectHeader=name==L"Projects";
                 if(projectHeader)++budget.projects;else ++budget.matches;
                 std::wstring line=projectHeader?L"Direct MSAA Projects header":L"Direct MSAA title match";
@@ -1230,19 +1230,118 @@ struct Desktop {
             Dump(false,true);Dump(true,true);throw;
         }
     }
+    // Physical click is deliberately restricted to the explicit Open target
+    // diagnostic. The hit must be the same sidebar entry (or its non-actionable
+    // text descendant), not a menu, another window or a nested action button.
+    void ClickSidebarDiagnostic(const Element& row){
+        Check(Visible(row)&&Enabled(row)&&Sidebar(row)&&Foreground(),L"Sidebar row is no longer actionable.");
+        POINT point{};BOOL got=FALSE;
+        Check(SUCCEEDED(row->GetClickablePoint(&point,&got))&&got,L"No safe clickable point exposed for sidebar row.");
+        RECT bounds{};Check(SUCCEEDED(row->get_CurrentBoundingRectangle(&bounds))&&PtInRect(&bounds,point),
+            L"Clickable point is outside the sidebar row.");
+        ComPtr<IUIAutomationTreeWalker> walker;
+        Check(SUCCEEDED(automation->get_RawViewWalker(walker.GetAddressOf()))&&walker,L"Raw hit-test walker unavailable.");
+        auto safeHit=[&](){
+            if(GetForegroundWindow()!=window)return false;
+            auto hwnd=WindowFromPoint(point);
+            if(!hwnd||GetAncestor(hwnd,GA_ROOT)!=window)return false;
+            Element hit;if(FAILED(automation->ElementFromPoint(point,hit.GetAddressOf())))return false;
+            for(int depth=0;hit&&depth<=5;++depth){
+                if(SameElement(hit,row))return true;
+                auto type=Type(hit);
+                if(type!=UIA_TextControlTypeId&&type!=UIA_GroupControlTypeId&&type!=UIA_ImageControlTypeId&&type!=UIA_CustomControlTypeId)return false;
+                if(Pattern<IUIAutomationInvokePattern>(hit,UIA_InvokePatternId)||Sidebar(hit))return false;
+                Element parent;if(FAILED(walker->GetParentElement(hit.Get(),parent.GetAddressOf())))return false;
+                hit=parent;
+            }
+            return false;
+        };
+        auto noInput=[](){
+            for(int vk:{VK_CONTROL,VK_SHIFT,VK_MENU,VK_LWIN,VK_RWIN,VK_LBUTTON,VK_RBUTTON,VK_MBUTTON})
+                if(GetAsyncKeyState(vk)&0x8000)return false;
+            return true;
+        };
+        Check(noInput()&&safeHit(),L"Sidebar hit-test or input guard failed; no click.");
+        Check(SetCursorPos(point.x,point.y)!=FALSE,L"Could not position pointer for diagnostic click.");
+        // Hover can reveal a menu button; re-check the exact screen hit.
+        std::this_thread::sleep_for(120ms);POINT actual{};
+        Check(GetCursorPos(&actual)&&actual.x==point.x&&actual.y==point.y&&noInput()&&safeHit()&&Visible(row)&&Enabled(row),
+            L"Pointer, foreground or sidebar target changed; no click.");
+        INPUT events[2]{};events[0].type=INPUT_MOUSE;events[0].mi.dwFlags=MOUSEEVENTF_LEFTDOWN;
+        events[1].type=INPUT_MOUSE;events[1].mi.dwFlags=MOUSEEVENTF_LEFTUP;
+        auto count=SendInput(2,events,sizeof(INPUT));
+        if(count==1)SendInput(1,&events[1],sizeof(INPUT));
+        log.line(L"Diagnostic sidebar mouse events accepted: "+std::to_wstring(count)+L"/2");
+        Check(count==2,L"Mouse click incomplete; no further action.");
+    }
+    std::optional<bool> ProjectExpanded(const Element& row){
+        std::optional<bool> result;
+        if(auto pattern=Pattern<IUIAutomationExpandCollapsePattern>(row,UIA_ExpandCollapsePatternId)){
+            ExpandCollapseState state{};if(SUCCEEDED(pattern->get_CurrentExpandCollapseState(&state))){
+                if(state==ExpandCollapseState_Expanded)result=true;
+                else if(state==ExpandCollapseState_Collapsed)result=false;
+            }
+        }
+        if(auto state=LegacyState(row)){
+            bool expanded=(*state&STATE_SYSTEM_EXPANDED)!=0,collapsed=(*state&STATE_SYSTEM_COLLAPSED)!=0;
+            if(expanded&&collapsed)return {};
+            if(expanded||collapsed){if(result&&*result!=expanded)return {};result=expanded;}
+        }
+        return result;
+    }
+    // Walk only the nearest project-specific container. Reject a container
+    // which also includes another expandable folder or a Projects section.
+    // Never infer scope from a flat sequence of unrelated sidebar rows.
+    Element FirstProjectConversation(const Element& folder){
+        ComPtr<IUIAutomationTreeWalker> walker;
+        Check(SUCCEEDED(automation->get_RawViewWalker(walker.GetAddressOf()))&&walker,L"Raw project scope walker unavailable.");
+        auto action=[](const Element& e){auto t=Type(e);return Sidebar(e)&&(t==UIA_ButtonControlTypeId||t==UIA_HyperlinkControlTypeId||t==UIA_TreeItemControlTypeId);};
+        RECT folderBounds{};Check(SUCCEEDED(folder->get_CurrentBoundingRectangle(&folderBounds)),L"Project row bounds unavailable.");
+        Element scope=folder;
+        for(int depth=0;scope&&depth<=4;++depth){
+            if(SameElement(scope,root)||Type(scope)==UIA_DocumentControlTypeId||Type(scope)==UIA_WindowControlTypeId)break;
+            auto nodes=Scan(scope,true,true);nodes.insert(nodes.begin(),scope);
+            std::vector<Element> chats;int folders=0;bool after=false,boundary=false;
+            for(auto& e:nodes){
+                if(Name(e)==L"Projects")boundary=true;
+                if(!action(e))continue;
+                if(SameElement(e,folder)){++folders;after=true;continue;}
+                if(HasExpansionState(e)||Class(e).find(L"group/folder-row")!=std::wstring::npos){++folders;continue;}
+                if(!after){boundary=true;continue;}
+                chats.push_back(e);
+            }
+            log.line(L"Project scope depth="+std::to_wstring(depth)+L"; folders="+std::to_wstring(folders)+
+                L"; conversation-like rows="+std::to_wstring(chats.size())+L"; boundary="+std::to_wstring(boundary));
+            if(boundary||folders!=1)break;
+            if(!chats.empty()){
+                auto first=chats.front();
+                RECT firstBounds{};Check(Visible(first)&&Enabled(first)&&!Name(first).empty()&&
+                    SUCCEEDED(first->get_CurrentBoundingRectangle(&firstBounds))&&firstBounds.top>=folderBounds.bottom,
+                    L"First project conversation is not a verified visible row below the folder.");
+                for(size_t i=1;i<chats.size();++i)if(Visible(chats[i])){
+                    RECT bounds{};Check(SUCCEEDED(chats[i]->get_CurrentBoundingRectangle(&bounds))&&bounds.top>=firstBounds.bottom,
+                        L"Conversation rows are not in an unambiguous vertical order.");
+                }
+                return first;
+            }
+            Element parent;if(FAILED(walker->GetParentElement(scope.Get(),parent.GetAddressOf())))break;
+            scope=parent;
+        }
+        throw Failure{L"No isolated project conversation container exposed; no title-based click."};
+    }
     // Diagnostic-only title/attribute evidence. Even a unique match does not
     // establish project membership; never used to authorize a scheduled Send.
     void ProbeProjectTitle(const Job& job,bool invoke){
-        if(job.projectName.empty()){log.line(L"Project display name not available in snapshot.");return;}
-        auto exact=[&](std::wstring_view name){return name==job.projectName;};
-        auto normalized=[&](std::wstring_view name){return DiagnosticTitleMatch(name,job.projectName);};
+        if(job.chatgptProjectName.empty()){log.line(L"ChatGPT project name not available in snapshot.");return;}
+        auto exact=[&](std::wstring_view name){return name==job.chatgptProjectName;};
+        auto normalized=[&](std::wstring_view name){return DiagnosticTitleMatch(name,job.chatgptProjectName);};
         std::vector<Element> matches;
         size_t sidebarCount=0;
         for(auto& e:Scan(root))if(Sidebar(e)&&Visible(e)&&Enabled(e)&&Type(e)==UIA_ButtonControlTypeId){
             ++sidebarCount;if(exact(Name(e)))matches.push_back(e);
         }
         log.line(L"Visible sidebar buttons: "+std::to_wstring(sidebarCount)+L"; exact configured project-title candidates: "+std::to_wstring(matches.size()));
-        log.line(L"V0.1.16 raw sidebar and IA2 project discovery. No prompt, model or Send.");
+        log.line(L"V0.1.17 raw sidebar and IA2 project discovery. No prompt, model or Send.");
         // The configured title can occur on a text descendant, not on its parent
         // control. Do not log any actual title, URL, identifier or attribute data.
         auto all=Scan(root,true,true);
@@ -1329,20 +1428,36 @@ struct Desktop {
             }
         }
         if(!invoke||capped||candidates.size()!=1||!Foreground())return;
-        // Re-enumerate the current tree immediately before invoking, and require
-        // the same visible, enabled row. This is a manual test only.
-        auto candidate=candidates.front();bool stillPresent=false;
-        for(auto& e:Scan(root,true,true))if(Sidebar(e)&&Visible(e)&&Enabled(e)&&SameElement(e,candidate)){stillPresent=true;break;}
-        if(!stillPresent||!Foreground())return;
-        log.line(L"Open target diagnostic: opening unique title-bearing row only; identity is NOT verified. No prompt, model change or Send.");
-        InvokeNavigation(candidate);std::this_thread::sleep_for(900ms);
-        log.line(L"Post-navigation control view (read-only).");Dump();
-        log.line(wanted&&Current(*wanted)?L"Project URL now verified.":L"Project still not URL-verified.");
-        if(wanted&&Current(*wanted)){
-            // If the first test revealed a real scoped route, the next Open
-            // target can use the existing strict Latest path normally.
-            log.line(L"Run Open target again to test strict scoped latest conversation navigation.");
+        auto candidate=candidates.front();
+        // Require a fresh exact named expandable project, not a matched chat.
+        auto freshFolder=[&](){
+            return Unique(Scan(root,true,true),[&](auto& e){
+                return Sidebar(e)&&Type(e)==UIA_ButtonControlTypeId&&exact(Name(e))&&ProjectExpanded(e).has_value();
+            });
+        };
+        auto folder=freshFolder();
+        Check(SameElement(folder,candidate),L"Project row identity changed; no click.");
+        auto expanded=ProjectExpanded(folder);Check(expanded.has_value(),L"Project expansion state unavailable.");
+        if(!*expanded){
+            log.line(L"Expanding uniquely matched collapsed project (diagnostic only).");
+            ClickSidebarDiagnostic(folder);std::this_thread::sleep_for(700ms);
+            folder=freshFolder();
+            Check(ProjectExpanded(folder)==true,L"Project did not expand; stopped without retry.");
         }
+        log.line(L"Project is expanded; checking direct conversation scope.");
+        auto conversation=FirstProjectConversation(folder);
+        auto confirmFolder=freshFolder();
+        Check(SameElement(folder,confirmFolder)&&ProjectExpanded(confirmFolder)==true&&
+            SameElement(conversation,FirstProjectConversation(confirmFolder)),L"Project or first conversation changed before click.");
+        auto target=Url(conversation);
+        if(target&&wanted)Check(SameProject(*target,*wanted)&&!target->conversation.empty(),
+            L"First row has conflicting scoped URL; no click.");
+        log.line(L"Open target diagnostic: clicking first structurally associated row; no prompt, model change or Send.");
+        ClickSidebarDiagnostic(conversation);
+        std::this_thread::sleep_for(900ms);
+        log.line(L"Post-conversation navigation control view (read-only).");Dump();
+        log.line(target&&wanted&&Current(*target)?L"Scoped conversation URL verified after diagnostic click.":L"Conversation still not URL-verified; no submission authorised.");
+
     }
     ChatUrl ResolveTarget(const Job& job){
         const auto project=ProjectPage(job.projectUrl);

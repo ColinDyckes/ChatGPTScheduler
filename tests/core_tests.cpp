@@ -96,5 +96,11 @@ int main(){
     assert(ProjectPage(c->canonical)->conversation.empty());
     assert(SameProject(*ProjectPage(c->canonical),*p));
     assert(!ProjectPage(L"https://chatgpt.com/c/abc"));
+    // Independent local and remote labels participate in project edit detection.
+    Project labelled;labelled.name=L"Local alias";labelled.chatgptProjectName=L"Remote title";
+    auto edited=labelled;edited.name=L"New local alias";
+    assert(edited.chatgptProjectName==labelled.chatgptProjectName&&edited!=labelled);
+    edited=labelled;edited.chatgptProjectName=L"Renamed remote title";
+    assert(edited.name==labelled.name&&edited!=labelled);
     std::cout<<"core URL and recovery tests passed\n";
 }
