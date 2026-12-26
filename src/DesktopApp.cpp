@@ -1059,6 +1059,23 @@ struct Desktop {
             Dump(false,true);Dump(true,true);throw;
         }
     }
+    // No-send Open target exploration only: a title can locate a candidate but
+    // cannot prove the project ID. Record counts and provider state, never names.
+    void ProbeProjectTitle(const Job& job,bool invoke){
+        if(job.projectName.empty()){log.line(L"Project display name not available in snapshot.");return;}
+        std::vector<Element> matches;
+        size_t sidebarCount=0;
+        for(auto& e:Scan(root))if(Sidebar(e)&&Visible(e)&&Enabled(e)&&Type(e)==UIA_ButtonControlTypeId){
+            ++sidebarCount;if(Name(e)==job.projectName)matches.push_back(e);
+        }
+        log.line(L"Visible sidebar buttons: "+std::to_wstring(sidebarCount)+L"; exact configured project-title candidates: "+std::to_wstring(matches.size()));
+        if(!invoke||matches.size()!=1||!Foreground())return;
+        log.line(L"Open target diagnostic: invoking unique title candidate only; identity is NOT verified. No prompt, model change or Send.");
+        InvokeNavigation(matches.front());std::this_thread::sleep_for(900ms);
+        log.line(L"Post-navigation control view (read-only).");Dump();
+        auto project=ProjectPage(job.projectUrl);
+        log.line(project&&Current(*project)?L"Project URL now verified.":L"Project still not URL-verified.");
+    }
     ChatUrl ResolveTarget(const Job& job){
         const auto project=ProjectPage(job.projectUrl);
         Check(project.has_value(),L"Invalid project URL.");
@@ -1204,7 +1221,12 @@ bool VerifyDesktopTarget(const Job& job,std::wstring& message){
         try{
             Check(ValidJob(job),L"Invalid project, conversation or task.");
             Desktop d(log);d.BringForeground(true);d.Dump();
-            auto target=d.ResolveTarget(job);
+            ChatUrl target;
+            try{target=d.ResolveTarget(job);}
+            catch(const Failure& original){
+                if(job.latest){try{d.ProbeProjectTitle(job,true);}catch(const Failure& probe){log.line(probe.message);}}
+                throw original;
+            }
             auto edit=d.WaitDiagnosticComposer({},L"target only");
             Check(d.Current(target)&&d.Foreground()&&edit,L"Conversation or composer not verified.");
             message=L"Verified scoped conversation and composer. No model change, prompt or Send.";
@@ -1222,7 +1244,7 @@ Result RunDesktopJob(const Job& job){
             Check(ValidJob(job),L"Invalid project, conversation or task.");
             auto wanted=DefaultSliderTask(job.task.model,job.task.effort);
             Check(wanted.has_value(),L"Task model/reasoning is not one of the five supported Default slider positions.");
-            Desktop d(log);d.BringForeground(false);d.Dump();
+            Desktop d(log);d.BringForeground(false);d.Dump();d.ProbeProjectTitle(job,false);
             auto target=d.ResolveTarget(job);
             auto edit=d.WaitDiagnosticComposer({},L"scheduled target");
             Check(d.Current(target)&&d.Foreground()&&ReadComposer(edit,log,L"scheduled initial").Is(L"")&&d.DiagnosticSendState(false),

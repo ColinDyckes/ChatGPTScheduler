@@ -20,6 +20,14 @@ int main(){
     j.state=JobState::Running;RecoverJob(j,100);assert(j.state==JobState::Uncertain);
     j.state=JobState::Pending;j.due=99;RecoverJob(j,100);assert(j.state==JobState::Missed);
     j.state=JobState::Pending;j.due=101;RecoverJob(j,100);assert(j.state==JobState::Pending);
+    Project config;config.id=42;config.name=L"Example";config.projectUrl=p->canonical;
+    assert(config.delay==L"00:05:00"&&config.scheduleMode==0&&config.selectedTask==0&&config.scheduledDate==0);
+    Job pending;pending.projectId=42;pending.name=L"Example / Task";pending.projectUrl=p->canonical;pending.task=config.tasks[0];pending.due=200;
+    assert(ReferencesProject(pending,config));config.name=L"Renamed";assert(ReferencesProject(pending,config));
+    config.delay=L"00:12:00";config.tasks[0].prompt=L"Changed";assert(pending.task.prompt!=config.tasks[0].prompt&&pending.due==200);
+    assert(CancelPending(pending,100));assert(pending.state==JobState::Cancelled&&pending.finished==100);
+    assert(!CancelPending(pending,101)&&pending.finished==100);RecoverJob(pending,300);assert(pending.state==JobState::Cancelled);
+    pending.projectId=0;assert(ReferencesProject(pending,config));pending.state=JobState::Running;assert(!CancelPending(pending,100));
     assert(ParseDelay(L"00:05:00")==300);assert(ParseDelay(L"1:02:03")==3723);assert(!ParseDelay(L"00:60:00"));assert(!ParseDelay(L"-1:00:00"));assert(!ParseDelay(L"00:00:00"));assert(!ParseDelay(L"1:2:3junk"));
     assert(std::wstring_view(UrlKind(c->canonical))==L"scoped-conversation");
     assert(std::wstring_view(UrlKind(L"app://private/path"))==L"app-url");

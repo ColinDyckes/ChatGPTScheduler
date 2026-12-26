@@ -6,6 +6,7 @@
 #include <afxcmn.h>
 #include <afxcontrolbars.h>
 #include <afxdlgs.h>
+#include <afxdialogex.h>
 #include <afxvisualmanagerwindows.h>
 #include <shellapi.h>
 #include <chrono>
@@ -59,7 +60,9 @@ public:
     void OpenProject(uint64_t id,int task=-1);
     bool Queue(Job job);
     void Pump();
-    void Cancel(uint64_t id);
+    bool Cancel(uint64_t id);
+    void DeleteProject(uint64_t id);
+    bool FlushProjects();
     bool Busy() const{return running.valid();}
     afx_msg void NewProject();
     afx_msg void ImportProjects();
@@ -82,6 +85,7 @@ public:
     uint64_t projectId=0;
     void SetProject(uint64_t id){projectId=id;if(auto p=app.store.Find(id))SetTitle(Cs(p->name));UpdateAllViews(nullptr);}
     BOOL OnNewDocument()override{if(!CDocument::OnNewDocument())return FALSE;SetModifiedFlag(FALSE);return TRUE;}
+    BOOL SaveModified() override;
     void Serialize(CArchive&)override{} // Runtime storage is managed centrally; docs are project views.
 };
 IMPLEMENT_DYNCREATE(ProjectDoc, CDocument)
@@ -94,12 +98,39 @@ public:
         // Keep initial window reachable on a high-DPI or small desktop.
         HWND parent=cs.hwndParent;
         RECT available{};if(parent)::GetClientRect(parent,&available);
-        int wantedW=parent?Px(parent,850):850,wantedH=parent?Px(parent,720):720;
+        int wantedW=parent?Px(parent,850):850,wantedH=parent?Px(parent,850):850;
         cs.cx=available.right>0?std::min(wantedW,static_cast<int>(available.right)):wantedW;
         cs.cy=available.bottom>0?std::min(wantedH,static_cast<int>(available.bottom)):wantedH;return TRUE;
     }
 };
 IMPLEMENT_DYNCREATE(ChildFrame,CMDIChildWndEx)
+
+class JobStatusDialog:public CDialogEx{
+    uint64_t id;
+    CString previous;
+public:
+    JobStatusDialog(uint64_t jobId,CWnd* parent):CDialogEx(IDD_JOB_STATUS,parent),id(jobId){}
+protected:
+    void UpdateStatus(){
+        for(const auto& j:app.store.jobs)if(j.id==id){
+            CString s;s.Format(L"%s\r\n%s\r\nDue: %s\r\nStarted: %s\r\nFinished: %s\r\n\r\n%s",
+                Cs(j.name).GetString(),StateName(j.state),DateLabel(j.due).GetString(),
+                j.started?DateLabel(j.started).GetString():L"—",j.finished?DateLabel(j.finished).GetString():L"—",Cs(j.message).GetString());
+            if(s!=previous){SetDlgItemText(IDC_JOB_DETAILS,s);previous=s;}
+            GetDlgItem(IDC_CANCEL_JOB)->EnableWindow(j.state==JobState::Pending);return;
+        }
+        GetDlgItem(IDC_CANCEL_JOB)->EnableWindow(FALSE);
+    }
+    BOOL OnInitDialog()override{CDialogEx::OnInitDialog();UpdateStatus();SetTimer(1,250,nullptr);return TRUE;}
+    afx_msg void OnTimer(UINT_PTR n){if(n==1)UpdateStatus();else CDialogEx::OnTimer(n);}
+    afx_msg void OnCancelTask(){app.Cancel(id);UpdateStatus();}
+    DECLARE_MESSAGE_MAP()
+};
+BEGIN_MESSAGE_MAP(JobStatusDialog,CDialogEx)
+    ON_WM_TIMER()
+    ON_BN_CLICKED(IDC_CANCEL_JOB,OnCancelTask)
+END_MESSAGE_MAP()
+
 
 class ProjectPane:public CDockablePane{
     CTreeCtrl tree;
@@ -183,11 +214,17 @@ protected:
             UiTrace("Job details suppressed: message position outside notified row");return;
         }
         UiTrace("Opening job details from verified double click");
-        auto id=static_cast<uint64_t>(jobs.GetItemData(hit->iItem));for(auto const& j:app.store.jobs)if(j.id==id){
-            CString s;s.Format(L"%s\n%s\nDue: %s\nStarted: %s\nFinished: %s\n\n%s",Cs(j.name).GetString(),StateName(j.state),DateLabel(j.due).GetString(),
-                j.started?DateLabel(j.started).GetString():L"—",j.finished?DateLabel(j.finished).GetString():L"—",Cs(j.message).GetString());
-            AfxMessageBox(s);break;
-        }*r=0;
+        auto id=static_cast<uint64_t>(jobs.GetItemData(hit->iItem));
+        // Dedicated dialog: no timed message-box dismissal, retains stable job ID.
+        JobStatusDialog dialog(id,AfxGetMainWnd());dialog.DoModal();
+    }
+    afx_msg void OnTreeRightClick(NMHDR*,LRESULT* r){
+        *r=0;CPoint point;GetCursorPos(&point);CPoint client=point;tree.ScreenToClient(&client);
+        UINT flags=0;auto node=tree.HitTest(client,&flags);if(!node||!(flags&TVHT_ONITEM))return;
+        auto n=tree.GetItemData(node);if(!n||n>entries.size()||entries[n-1].second!=-1)return;
+        auto id=entries[n-1].first;tree.SelectItem(node);
+        CMenu menu;menu.CreatePopupMenu();menu.AppendMenu(MF_STRING,ID_PROJECT_DELETE,L"Delete project");
+        if(menu.TrackPopupMenu(TPM_RETURNCMD|TPM_RIGHTBUTTON|TPM_NONOTIFY,point.x,point.y,this)==ID_PROJECT_DELETE)app.DeleteProject(id);
     }
     DECLARE_MESSAGE_MAP()
 };
@@ -195,6 +232,7 @@ BEGIN_MESSAGE_MAP(ProjectPane,CDockablePane)
     ON_WM_CREATE()
     ON_WM_SIZE()
     ON_NOTIFY(NM_DBLCLK,IDC_PROJECT_TREE,OnTreeDblClick)
+    ON_NOTIFY(NM_RCLICK,IDC_PROJECT_TREE,OnTreeRightClick)
     ON_NOTIFY(NM_DBLCLK,IDC_JOB_LIST,OnJobDblClick)
 END_MESSAGE_MAP()
 
@@ -228,7 +266,7 @@ protected:
         if(!status.Create(this)||!status.SetIndicators(indicators,1))return -1;
         if(!pane.Create(L"Projects",this,CRect(0,0,Px(m_hWnd,250),Px(m_hWnd,600)),TRUE,ID_PROJECTS_PANE,WS_CHILD|WS_VISIBLE|WS_CLIPSIBLINGS|WS_CLIPCHILDREN|CBRS_LEFT))return -1;
         pane.EnableDocking(CBRS_ALIGN_ANY);DockPane(&pane);Status(L"Ready — open a project to begin");
-        UiTrace("Scheduler V0.1.13 startup");
+        UiTrace("Scheduler V0.1.14 startup");
         if(!SetTimer(kSchedulerTimer,500,nullptr))return -1;return 0;
     }
     afx_msg void OnTimer(UINT_PTR id){
@@ -245,7 +283,7 @@ protected:
     }
     afx_msg void OnClose(){
         if(app.Busy()){Message(L"A browser operation is in progress. Wait for it to finish before exiting.");return;}
-        if(!app.Save())return;
+        if(!app.FlushProjects()||!app.Save())return;
         WINDOWPLACEMENT wp{};wp.length=sizeof(wp);
         if(GetWindowPlacement(&wp))app.WriteProfileBinary(L"Window",L"Placement",reinterpret_cast<LPBYTE>(&wp),sizeof(wp));
         CMDIFrameWndEx::OnClose();
@@ -274,7 +312,8 @@ class ProjectView:public CScrollView{
     CDateTimeCtrl datetime;
     CButton saveProject,openBrowser,newTask,saveTask,deleteTask,submit,schedule;
     int taskIndex=0;
-    bool ready=false,refreshing=false,layingOut=false;
+    bool ready=false,refreshing=false,layingOut=false,dirty=false;
+    static constexpr UINT_PTR kSaveTimer=0x53415645;
     uint64_t Id()const{return static_cast<ProjectDoc*>(m_pDocument)->projectId;}
     Project* P()const{return app.store.Find(Id());}
     void Text(CWnd& w,const std::wstring& s){w.SetWindowText(Cs(s));}
@@ -291,20 +330,20 @@ class ProjectView:public CScrollView{
         auto move=[&](CWnd& c,int x,int y,int width,int h){c.MoveWindow(d(x)-scroll.x,d(y)-scroll.y,std::max(1,d(width)),std::max(1,d(h)));};
         auto field=[&](int i,CWnd& c,int y,int width,int h=30){move(labels[i],18,y+5,143,26);move(c,f,y,width,h);};
         field(0,name,16,full-121);move(saveProject,r-111,16,111,30);
-        field(1,projectUrl,56,full);field(2,chatUrl,96,full);
-        field(3,target,136,full-155,190);move(openBrowser,r-145,136,145,30);
-        field(4,browser,176,full,180);
-        field(5,task,216,full-242,220);
-        move(newTask,r-234,216,74,30);move(saveTask,r-154,216,74,30);move(deleteTask,r-74,216,74,30);
-        field(6,taskName,256,full);
-        move(labels[7],18,296,143,26);move(prompt,18,324,r-18,108);
-        field(8,model,445,full,180);
-        field(9,effort,485,full,180);
-        field(10,when,525,full,180);
-        field(11,delay,565,180);
-        field(12,datetime,605,std::min(340,full));
-        move(status,18,647,r-18,52);
-        move(schedule,r-254,706,122,36);move(submit,r-122,706,122,36);
+        field(1,projectUrl,50,full);field(2,chatUrl,84,full);
+        field(3,target,118,full-155,190);move(openBrowser,r-145,118,145,30);
+        field(4,browser,152,full,180);
+        field(5,task,186,full-242,220);
+        move(newTask,r-234,186,74,30);move(saveTask,r-154,186,74,30);move(deleteTask,r-74,186,74,30);
+        field(6,taskName,220,full);
+        move(labels[7],18,254,143,26);move(prompt,18,282,r-18,90);
+        field(8,model,380,full,180);
+        field(9,effort,414,full,180);
+        field(10,when,448,full,180);
+        field(11,delay,482,180);
+        field(12,datetime,516,std::min(340,full));
+        move(status,18,550,r-18,44);
+        move(schedule,r-254,600,122,36);move(submit,r-122,600,122,36);
         layingOut=false;
     }
     Task CurrentTask(){
@@ -312,14 +351,12 @@ class ProjectView:public CScrollView{
     }
     Project CurrentProject(){
         Project p=*P();p.name=Trim(Get(name));p.projectUrl=Trim(Get(projectUrl));p.chatUrl=Trim(Get(chatUrl));
+        p.delay=Get(delay);p.scheduleMode=when.GetCurSel()==1?1:0;p.selectedTask=taskIndex;CTime date;if(datetime.GetTime(date)==GDT_VALID)p.scheduledDate=date.GetTime();
         p.latest=target.GetCurSel()!=1;p.browser=browser.GetCurSel()==2?Browser::DesktopApp:browser.GetCurSel()==1?Browser::Chrome:Browser::Edge;return p;
     }
     bool ValidTask(const Task&t){return !t.name.empty()&&!Trim(t.prompt).empty()&&!t.model.empty()&&!t.effort.empty();}
-    bool TaskDirty(){
-        auto p=P();if(!p||p->tasks.empty()||taskIndex<0||taskIndex>=static_cast<int>(p->tasks.size()))return false;
-        auto a=CurrentTask();const auto& b=p->tasks[taskIndex];return a.name!=b.name||a.prompt!=b.prompt||a.model!=b.model||a.effort!=b.effort;
-    }
-    bool CanChangeTask(){return !TaskDirty()||AfxMessageBox(L"Discard unsaved changes to this task?",MB_YESNO|MB_ICONQUESTION)==IDYES;}
+    bool CanChangeTask(){return FlushEdits();}
+    void MarkDirty(){if(ready&&!refreshing&&P()){dirty=true;SetTimer(kSaveTimer,350,nullptr);}}
     void LoadTask(){
         auto p=P();if(!p||p->tasks.empty())return;
         taskIndex=std::clamp(taskIndex,0,static_cast<int>(p->tasks.size()-1));refreshing=true;
@@ -330,25 +367,18 @@ class ProjectView:public CScrollView{
     void LoadProject(){
         auto p=P();if(!ready||!p)return;refreshing=true;
         Text(name,p->name);Text(projectUrl,p->projectUrl);Text(chatUrl,p->chatUrl);
-        target.SetCurSel(p->latest?0:1);browser.SetCurSel(static_cast<int>(p->browser));LoadTask();refreshing=false;
+        target.SetCurSel(p->latest?0:1);browser.SetCurSel(static_cast<int>(p->browser));
+        when.SetCurSel(p->scheduleMode);Text(delay,p->delay);
+        if(p->scheduledDate>0){CTime date(static_cast<__time64_t>(p->scheduledDate));datetime.SetTime(&date);}
+        taskIndex=p->selectedTask;LoadTask();refreshing=false;dirty=false;
         SetStatus(p->projectUrl.empty()?L"Paste the project's ChatGPT URL to configure the target.":L"Ready. Settings are local to this computer.");
     }
-    bool SaveProjectFields(){
-        if(!P())return false;auto p=CurrentProject();
-        if(p.name.empty()){Message(L"Enter a project name.");return false;}
-        if(!p.projectUrl.empty()){
-            auto u=ProjectPage(p.projectUrl);if(!u){Message(L"Enter a valid ChatGPT project page or scoped conversation URL.");return false;}
-            p.projectUrl=u->canonical;
-        }
-        if(!p.chatUrl.empty()){auto c=ParseUrl(p.chatUrl);if(!c||c->conversation.empty()){Message(L"Enter a valid conversation URL.");return false;}p.chatUrl=c->canonical;}
-        auto old=*P();*P()=p;if(!app.Save()){*P()=old;return false;}
-        static_cast<ProjectDoc*>(m_pDocument)->SetTitle(Cs(p.name));app.Refresh();SetStatus(L"Project saved locally.");return true;
-    }
+    bool SaveProjectFields(){return FlushEdits(true);}
     void Queue(bool immediate){
         if(!P())return;
-        auto p=CurrentProject();auto t=CurrentTask();
-        Job j;j.name=p.name+L" / "+t.name;if(auto u=ProjectPage(p.projectUrl))j.projectUrl=u->canonical;j.chatUrl=p.chatUrl;j.latest=p.latest;j.browser=p.browser;j.task=std::move(t);j.due=Now();
-        if(p.name.empty()||!ValidTask(j.task)||!ValidJob(j)){Message(L"Configure a valid project, target conversation, prompt, model and reasoning effort first.");return;}
+        if(!FlushEdits(true))return;auto p=CurrentProject();auto t=CurrentTask();
+        Job j;j.projectId=p.id;j.projectName=p.name;j.name=p.name+L" / "+t.name;if(auto u=ProjectPage(p.projectUrl))j.projectUrl=u->canonical;j.chatUrl=p.chatUrl;j.latest=p.latest;j.browser=p.browser;j.task=std::move(t);j.due=Now();
+        if(Trim(Get(name)).empty()||!ValidTask(j.task)||!ValidJob(j)){Message(L"Configure a valid project, target conversation, prompt, model and reasoning effort first.");return;}
         if(!immediate){
             int mode=when.GetCurSel();
             if(mode==0){
@@ -363,7 +393,37 @@ class ProjectView:public CScrollView{
         if(app.Queue(std::move(j)))SetStatus(immediate?L"Execution queued. See the job list.":L"One-shot task scheduled. See the job list.");
     }
 public:
-    void SelectTask(int i){if(P()&&i>=0&&i<static_cast<int>(P()->tasks.size())&&i!=taskIndex&&CanChangeTask()){taskIndex=i;LoadTask();}}
+    bool FlushEdits(bool explicitSave=false){
+        if(!ready||!P()||refreshing)return true;
+        KillTimer(kSaveTimer);
+        if(!dirty&&!explicitSave)return true;
+        auto p=CurrentProject();auto t=CurrentTask();
+        const bool duplicate=std::any_of(p.tasks.begin(),p.tasks.end(),[&](const Task& other){return &other!=&p.tasks[taskIndex]&&other.name==t.name;});
+        if(explicitSave&&(p.name.empty()||t.name.empty()||duplicate)){Message(L"Enter a project and a unique task name.");return false;}
+        // Persist draft fields as entered, including a partial URL/delay. Queue validates before dispatch.
+        // Retain the last valid display name while a name is temporarily empty.
+        if(p.name.empty())p.name=P()->name;
+        if(t.name.empty()||duplicate)t.name=p.tasks[taskIndex].name;
+        if(auto u=ProjectPage(p.projectUrl))p.projectUrl=u->canonical;
+        if(auto c=ParseUrl(p.chatUrl);c&&!c->conversation.empty())p.chatUrl=c->canonical;
+        p.tasks[taskIndex]=t;
+        if(p==*P()){dirty=false;return true;}
+        auto old=*P();const bool treeChanged=old.name!=p.name||old.tasks[taskIndex].name!=t.name;
+        *P()=p;if(!app.Save(explicitSave)){*P()=old;dirty=true;SetStatus(L"Settings not saved; use Save to retry.");return false;}
+        dirty=false;
+        if(treeChanged){
+            if(old.tasks[taskIndex].name!=t.name){
+                refreshing=true;task.DeleteString(taskIndex);task.InsertString(taskIndex,Cs(t.name));task.SetCurSel(taskIndex);refreshing=false;
+            }
+            static_cast<ProjectDoc*>(m_pDocument)->SetTitle(Cs(p.name));app.Refresh();
+        }
+        SetStatus(L"Settings saved locally.");return true;
+    }
+    void SelectTask(int i){
+        if(P()&&i>=0&&i<static_cast<int>(P()->tasks.size())&&i!=taskIndex&&CanChangeTask()){
+            taskIndex=i;LoadTask();dirty=true;FlushEdits();
+        }
+    }
 protected:
     void OnInitialUpdate()override{
         CScrollView::OnInitialUpdate();if(ready)return;
@@ -383,7 +443,7 @@ protected:
         AddButton(saveProject,IDC_SAVE_PROJECT,L"Save project");AddButton(openBrowser,IDC_OPEN_BROWSER,L"Open target");AddButton(newTask,IDC_NEW_TASK,L"New");AddButton(saveTask,IDC_SAVE_TASK,L"Save");
         AddButton(deleteTask,IDC_DELETE_TASK,L"Delete");AddButton(submit,IDC_SEND,L"Submit now");AddButton(schedule,IDC_SCHEDULE,L"Schedule");
         status.Create(L"Ready",WS_CHILD|WS_VISIBLE,CRect(),this,IDC_STATUS);status.SetFont(&font);
-        ready=true;SetScrollSizes(MM_TEXT,CSize(Px(m_hWnd,620),Px(m_hWnd,760)));Layout();LoadProject();
+        ready=true;SetScrollSizes(MM_TEXT,CSize(Px(m_hWnd,620),Px(m_hWnd,650)));Layout();LoadProject();
     }
     void OnUpdate(CView*,LPARAM,CObject*)override{LoadProject();}
     void OnDraw(CDC*)override{}
@@ -393,12 +453,16 @@ protected:
         return CScrollView::OnCtlColor(dc,w,type);
     }
     afx_msg void OnSize(UINT t,int x,int y){CScrollView::OnSize(t,x,y);if(ready)Layout();}
-    afx_msg void OnTaskSelect(){if(!refreshing){int i=task.GetCurSel();if(i!=taskIndex){if(CanChangeTask()){taskIndex=i;LoadTask();}else task.SetCurSel(taskIndex);}}}
+    afx_msg void OnTaskSelect(){if(!refreshing){int i=task.GetCurSel();if(i>=0&&i!=taskIndex){SelectTask(i);task.SetCurSel(taskIndex);}}}
+    afx_msg void OnFieldChanged(){MarkDirty();}
+    afx_msg void OnDateChanged(NMHDR*,LRESULT* r){*r=0;MarkDirty();}
+    afx_msg void OnTimer(UINT_PTR n){if(n==kSaveTimer){KillTimer(n);FlushEdits();}else CScrollView::OnTimer(n);}
+
     afx_msg void OnSaveProject(){SaveProjectFields();}
     afx_msg void OnOpenBrowser(){
-        if(!P())return;auto p=CurrentProject();if(p.browser==Browser::DesktopApp){
+        if(!P()||!FlushEdits(true))return;auto p=CurrentProject();if(p.browser==Browser::DesktopApp){
             if(app.Busy()){Message(L"Wait for the running job before testing navigation.");return;}
-            Job j;j.browser=p.browser;j.latest=p.latest;j.chatUrl=p.chatUrl;j.task=CurrentTask();
+            Job j;j.projectId=p.id;j.projectName=p.name;j.browser=p.browser;j.latest=p.latest;j.chatUrl=p.chatUrl;j.task=CurrentTask();
             if(auto u=ProjectPage(p.projectUrl))j.projectUrl=u->canonical;
             if(!ValidJob(j)){Message(L"Configure a valid project, conversation and task first.");return;}
             try{auto f=std::async(std::launch::async,[j]{std::wstring m;VerifyDesktopTarget(j,m);return m;});Message(f.get());}
@@ -411,20 +475,19 @@ protected:
         if(!P())return;auto t=CurrentTask();
         if(!ValidTask(t)){Message(L"Enter the task name, command, model and reasoning effort.");return;}
         for(size_t i=0;i<P()->tasks.size();++i)if(static_cast<int>(i)!=taskIndex&&P()->tasks[i].name==t.name){Message(L"A task with that name already exists.");return;}
-        if(!SaveProjectFields())return;auto old=P()->tasks[taskIndex];P()->tasks[taskIndex]=t;
-        if(!app.Save()){P()->tasks[taskIndex]=old;return;}LoadTask();app.Refresh();SetStatus(L"Task saved locally.");
+        if(FlushEdits(true)){LoadTask();SetStatus(L"Task saved locally.");}
     }
     afx_msg void OnNewTask(){
         if(!P()||!CanChangeTask())return;Task t;t.name=L"New task";int suffix=2;
         while(std::any_of(P()->tasks.begin(),P()->tasks.end(),[&](auto const& a){return a.name==t.name;}))t.name=L"New task "+std::to_wstring(suffix++);
-        P()->tasks.push_back(t);if(!app.Save()){P()->tasks.pop_back();return;}
-        taskIndex=static_cast<int>(P()->tasks.size()-1);LoadTask();app.Refresh();taskName.SetFocus();taskName.SetSel(0,-1);
+        auto old=*P();P()->tasks.push_back(t);P()->selectedTask=static_cast<int>(P()->tasks.size()-1);if(!app.Save()){*P()=std::move(old);return;}
+        taskIndex=P()->selectedTask;LoadTask();app.Refresh();taskName.SetFocus();taskName.SetSel(0,-1);
     }
     afx_msg void OnDeleteTask(){
-        if(!P())return;
+        if(!P()||!FlushEdits(true))return;
         if(P()->tasks.size()<=1){Message(L"Keep at least one saved task per project.");return;}
         if(AfxMessageBox(L"Delete the selected saved task? Existing scheduled snapshots will not change.",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;
-        auto old=P()->tasks;P()->tasks.erase(P()->tasks.begin()+taskIndex);if(!app.Save()){P()->tasks=std::move(old);return;}LoadTask();app.Refresh();
+        auto old=*P();P()->tasks.erase(P()->tasks.begin()+taskIndex);P()->selectedTask=std::min(taskIndex,static_cast<int>(P()->tasks.size()-1));if(!app.Save()){*P()=std::move(old);return;}taskIndex=P()->selectedTask;LoadTask();app.Refresh();
     }
     afx_msg void OnSubmit(){Queue(true);}
     afx_msg void OnSchedule(){Queue(false);}
@@ -435,6 +498,21 @@ BEGIN_MESSAGE_MAP(ProjectView,CScrollView)
     ON_WM_SIZE()
     ON_WM_ERASEBKGND()
     ON_WM_CTLCOLOR()
+    ON_WM_TIMER()
+    ON_EN_CHANGE(IDC_PROJECT_NAME,OnFieldChanged)
+    ON_EN_CHANGE(IDC_PROJECT_URL,OnFieldChanged)
+    ON_EN_CHANGE(IDC_CHAT_URL,OnFieldChanged)
+    ON_EN_CHANGE(IDC_TASK_NAME,OnFieldChanged)
+    ON_EN_CHANGE(IDC_PROMPT,OnFieldChanged)
+    ON_EN_CHANGE(IDC_DELAY,OnFieldChanged)
+    ON_CBN_SELCHANGE(IDC_TARGET,OnFieldChanged)
+    ON_CBN_SELCHANGE(IDC_BROWSER,OnFieldChanged)
+    ON_CBN_SELCHANGE(IDC_MODEL,OnFieldChanged)
+    ON_CBN_EDITCHANGE(IDC_MODEL,OnFieldChanged)
+    ON_CBN_SELCHANGE(IDC_EFFORT,OnFieldChanged)
+    ON_CBN_EDITCHANGE(IDC_EFFORT,OnFieldChanged)
+    ON_CBN_SELCHANGE(IDC_SCHEDULE_MODE,OnFieldChanged)
+    ON_NOTIFY(DTN_DATETIMECHANGE,IDC_DATE,OnDateChanged)
     ON_CBN_SELCHANGE(IDC_TASK,OnTaskSelect)
     ON_BN_CLICKED(IDC_SAVE_PROJECT,OnSaveProject)
     ON_BN_CLICKED(IDC_OPEN_BROWSER,OnOpenBrowser)
@@ -500,7 +578,7 @@ bool SchedulerApp::Save(bool notify){
 }
 void SchedulerApp::Refresh(){if(m_pMainWnd)static_cast<MainFrame*>(m_pMainWnd)->RefreshPane();}
 void SchedulerApp::OpenProject(uint64_t id,int index){
-    if(!store.Find(id))return;
+    if(!store.Find(id)||!FlushProjects())return;
     auto list=docTemplate->GetFirstDocPosition();
     while(list){
         auto doc=static_cast<ProjectDoc*>(docTemplate->GetNextDoc(list));if(doc->projectId!=id)continue;
@@ -555,14 +633,40 @@ void SchedulerApp::Pump(){
     catch(...){it->state=JobState::Failed;it->message=L"Could not start browser worker; no submission.";it->finished=Now();runningId=0;Save(false);}
     Refresh();frame->Status(L"Browser operation in progress.");
 }
-void SchedulerApp::Cancel(uint64_t id){
+bool SchedulerApp::Cancel(uint64_t id){
     for(auto& j:store.jobs)if(j.id==id){
-        if(j.state!=JobState::Pending){Message(L"Only pending jobs can be cancelled.");return;}
-        auto old=j;j.state=JobState::Cancelled;j.finished=Now();j.message=L"Cancelled before execution.";
-        if(!Save(false)){j=old;Message(L"Could not persist cancellation.",MB_OK|MB_ICONERROR);return;}Refresh();return;
+        auto old=j;
+        if(!CancelPending(j,Now())){Message(L"Only pending jobs can be cancelled.");return false;}
+        if(!Save(false)){j=old;Message(L"Could not persist cancellation.",MB_OK|MB_ICONERROR);return false;}
+        Refresh();return true;
     }
+    return false;
 }
-void SchedulerApp::About(){Message(L"ChatGPT Scheduler 0.1.13\nNative C++20 / MFC MDI.\nIsolated Edge/Chrome and experimental ChatGPT Windows app UI Automation.\nNo credentials stored by the scheduler.");}
+BOOL ProjectDoc::SaveModified(){
+    auto pos=GetFirstViewPosition();while(pos)if(!static_cast<ProjectView*>(GetNextView(pos))->FlushEdits())return FALSE;
+    return CDocument::SaveModified();
+}
+bool SchedulerApp::FlushProjects(){
+    auto pos=docTemplate->GetFirstDocPosition();while(pos)if(!docTemplate->GetNextDoc(pos)->SaveModified())return false;
+    return true;
+}
+void SchedulerApp::DeleteProject(uint64_t id){
+    if(!FlushProjects())return;
+    auto p=store.Find(id);if(!p)return;
+    size_t pending=0;for(const auto& j:store.jobs)if(j.state==JobState::Pending&&ReferencesProject(j,*p))++pending;
+    auto question=L"Delete this project from Scheduler only? ChatGPT projects and conversations are not deleted.";
+    std::wstring msg=question;
+    if(pending)msg+=L"\n\nWarning: "+std::to_wstring(pending)+L" pending task(s) reference this project. They will remain scheduled unless cancelled separately.";
+    if(AfxMessageBox(Cs(msg),MB_YESNO|MB_ICONWARNING)!=IDYES)return;
+    auto old=store.projects;std::erase_if(store.projects,[id](const Project& item){return item.id==id;});
+    if(!Save()){store.projects=std::move(old);return;}
+    auto pos=docTemplate->GetFirstDocPosition();while(pos){
+        auto doc=static_cast<ProjectDoc*>(docTemplate->GetNextDoc(pos));
+        if(doc->projectId==id){doc->OnCloseDocument();break;}
+    }
+    Refresh();
+}
+void SchedulerApp::About(){Message(L"ChatGPT Scheduler 0.1.14\nNative C++20 / MFC MDI.\nIsolated Edge/Chrome and experimental ChatGPT Windows app UI Automation.\nNo credentials stored by the scheduler.");}
 void SchedulerApp::InspectApp(){AppDiagnostic(false,false);}
 void SchedulerApp::InspectAppDelayed(){
     if(AfxMessageBox(L"After clicking OK, switch to ChatGPT and open the model slider or model list within five seconds. Leave it open while the read-only inspection runs.",MB_OKCANCEL|MB_ICONINFORMATION)==IDOK)AppDiagnostic(false,false,true);

@@ -13,6 +13,7 @@ enum class JobState : int { Pending, Running, Submitted, Failed, Uncertain, Canc
 struct Task {
     std::wstring name = L"Project status", prompt = L"Please summarise the outstanding developments.";
     std::wstring model = L"GPT-6.2 Sol", effort = L"Medium";
+    bool operator==(const Task&) const = default;
 };
 struct Project {
     uint64_t id{};
@@ -20,6 +21,10 @@ struct Project {
     bool latest = true;
     Browser browser = Browser::Edge;
     std::vector<Task> tasks{Task{}};
+    std::wstring delay=L"00:05:00";
+    int scheduleMode=0, selectedTask=0;
+    int64_t scheduledDate=0; // zero: default five minutes from opening
+    bool operator==(const Project&) const = default;
 };
 struct Job {
     uint64_t id{};
@@ -30,6 +35,8 @@ struct Job {
     int64_t due{}, started{}, finished{}; // seconds since UTC epoch
     JobState state = JobState::Pending;
     std::wstring message;
+    uint64_t projectId=0; // zero in legacy job snapshots
+    std::wstring projectName;
 };
 struct Result { JobState state; std::wstring message; };
 struct ChatUrl {
@@ -207,6 +214,15 @@ inline std::optional<int64_t> ParseDelay(std::wstring_view text){
     }
     if(part!=2||!digits||n[1]>59||n[2]>59||n[0]+n[1]+n[2]==0)return {};
     return static_cast<int64_t>(n[0])*3600+n[1]*60+n[2];
+}
+inline bool CancelPending(Job& job,int64_t now){
+    if(job.state!=JobState::Pending)return false;
+    job.state=JobState::Cancelled;job.finished=now;job.message=L"Cancelled before execution.";return true;
+}
+inline bool ReferencesProject(const Job& job,const Project& project){
+    if(job.projectId)return job.projectId==project.id;
+    auto a=ProjectPage(job.projectUrl),b=ProjectPage(project.projectUrl);
+    return (a&&b&&SameProject(*a,*b))||job.name.starts_with(project.name+L" / ");
 }
 inline void RecoverJob(Job& job,int64_t now) {
     if(job.state==JobState::Running) {job.state=JobState::Uncertain;job.message=L"Previous execution interrupted; inspect chat. Never retried.";}
