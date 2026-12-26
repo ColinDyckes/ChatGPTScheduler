@@ -66,5 +66,24 @@ int main(){
     assert(DiscreteEffortPositions(0,4,0,1).empty());
     assert(DiscreteEffortPositions(0,4,1,1.5).empty());
     assert(DiscreteEffortPositions(0,4,3,0).empty());
+    assert(DefaultSliderPosition(L"Instant")==0);
+    assert(DefaultSliderPosition(L"6.2 Sol / Medium")==1);
+    assert(DefaultSliderPosition(L"GPT-6.2 Sol / High")==2);
+    assert(DefaultSliderPosition(L"6.3 Astra / Light")==3);
+    assert(DefaultSliderPosition(L"6.3 Astra / Medium")==4);
+    assert(!DefaultSliderPosition(L"Instant / Medium"));
+    assert(!DefaultSliderPosition(L"6.2 Sol / Low"));
+    assert(!DefaultSliderPosition(L"6.2 Sol / Medium / High"));
+    assert(!DefaultSliderPosition(L"GPT-6.2 Sol / Instant"));
+    assert(DefaultSliderTask(L"GPT-6.2 Sol",L"Instant")==0);
+    assert(DefaultSliderTask(L"GPT-6.2 Sol",L"Medium")==1);
+    assert(DefaultSliderTask(L"GPT-6.2 Sol",L"High")==2);
+    assert(DefaultSliderTask(L"GPT-6.3 Astra",L"Light")==3);
+    assert(DefaultSliderTask(L"GPT-6.3 Astra",L"Medium")==4);
+    assert(!DefaultSliderTask(L"GPT-6.3 Astra",L"Instant"));
+    assert(!DefaultSliderTask(L"GPT-6.2 Sol",L"Low"));
+    assert(ProjectPage(c->canonical)->conversation.empty());
+    assert(SameProject(*ProjectPage(c->canonical),*p));
+    assert(!ProjectPage(L"https://chatgpt.com/c/abc"));
     std::cout<<"core URL and recovery tests passed\n";
 }

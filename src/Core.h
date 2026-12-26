@@ -160,6 +160,36 @@ inline bool SafeDiagnosticLabel(std::wstring_view name) {
     }
     return family||(gpt&&version);
 }
+// Default Power slider positions, in the reported left-to-right order.
+// Only exact visible labels are accepted; each individual step is checked.
+inline std::optional<int> DefaultSliderPosition(std::wstring_view labels) {
+    constexpr std::wstring_view names[]={L"Instant",L"6.2 Sol / Medium",L"6.2 Sol / High",L"6.3 Astra / Light",L"6.3 Astra / Medium"};
+    for(int i=0;i<5;++i) {
+        if(labels==names[i])return i;
+        if(i && labels.starts_with(L"GPT-") && labels.substr(4)==names[i])return i;
+    }
+    return {};
+}
+inline std::optional<int> DefaultSliderTask(std::wstring_view model,std::wstring_view effort) {
+    if(model==L"GPT-6.2 Sol"||model==L"6.2 Sol"){
+        if(effort==L"Instant")return 0;
+        if(effort==L"Medium")return 1;
+        if(effort==L"High")return 2;
+    }
+    if(model==L"GPT-6.3 Astra"||model==L"6.3 Astra"){
+        if(effort==L"Light")return 3;
+        if(effort==L"Medium")return 4;
+    }
+    return {};
+}
+// A scoped conversation URL identifies its project just as a project-page URL does.
+inline std::optional<ChatUrl> ProjectPage(std::wstring_view url){
+    auto p=ParseUrl(url);
+    if(!p||p->project.empty())return {};
+    p->conversation.clear();
+    p->canonical=L"https://chatgpt.com/g/"+p->project+L"/project";
+    return p;
+}
 inline bool ValidJob(const Job& job) {
     auto p=ParseUrl(job.projectUrl);
     if(!p || p->project.empty() || !p->conversation.empty() || job.task.prompt.empty() ||

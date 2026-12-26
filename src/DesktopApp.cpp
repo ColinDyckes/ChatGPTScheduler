@@ -366,7 +366,7 @@ struct Desktop {
         if(outerDocs==0&&renderersWithDocs!=1)log.line(L"No unique UIA document found; scheduled route will stop safely.");
     }
     void Dump(bool raw=false,bool menuDetails=false){
-        log.line(L"V0.1.12 privacy-filtered diagnostic; unknown labels, addresses and transcript text omitted.");
+        log.line(L"V0.1.13 privacy-filtered diagnostic; unknown labels, addresses and transcript text omitted.");
         auto controls=Scan(root,false,raw);
         bool document=Type(root)==UIA_DocumentControlTypeId;
         for(auto& e:controls)document|=Type(e)==UIA_DocumentControlTypeId;
@@ -502,6 +502,7 @@ struct Desktop {
         log.line(L"Inspection ended; any opened menu is left for manual dismissal.");
     }
     void Navigate(const ChatUrl& target){
+        Check(Foreground(),L"ChatGPT lost foreground before target navigation.");
         if(Current(target))return;
         auto findTarget=[&](const auto& all){
             std::vector<Element> matches;
@@ -511,8 +512,10 @@ struct Desktop {
         };
         auto matches=findTarget(Scan(root));
         if(matches.empty()){try{if(ExpandProjects()){std::this_thread::sleep_for(500ms);matches=findTarget(Scan(root));}}catch(const Failure& f){log.line(f.message);}}
+        log.line(L"Exact accessible scoped navigation matches: "+std::to_wstring(matches.size()));
         Check(matches.size()==1,L"No unique accessible scoped conversation/project link; identity not verified.");
-        InvokeNavigation(matches[0]);for(int i=0;i<15;++i){std::this_thread::sleep_for(400ms);if(Current(target))return;}
+        Check(Foreground(),L"ChatGPT lost foreground before navigation.");
+        InvokeNavigation(matches[0]);for(int i=0;i<15;++i){std::this_thread::sleep_for(400ms);Check(Foreground(),L"ChatGPT lost foreground during navigation.");if(Current(target))return;}
         throw Failure{L"Cannot verify current app document URL after navigation."};
     }
     Element MainContent(){
@@ -524,7 +527,11 @@ struct Desktop {
     ChatUrl Latest(const ChatUrl& project){
         Navigate(project);
         for(auto& e:Scan(MainContent()))if(Type(e)==UIA_HyperlinkControlTypeId&&Visible(e))
-            if(auto u=Url(e);u&&SameProject(*u,project)&&!u->conversation.empty())return *u;
+            if(auto u=Url(e);u&&!u->conversation.empty()){
+                Check(SameProject(*u,project),L"First displayed conversation link is not scoped to the requested project.");
+                Check(Current(project),L"Project changed during latest-conversation resolution.");
+                log.line(L"Latest displayed scoped conversation found in project main content.");return *u;
+            }
         throw Failure{L"Cannot identify a scoped conversation in the project main content."};
     }
     bool Selected(const std::wstring& label,const std::wstring& choice){
@@ -545,8 +552,8 @@ struct Desktop {
     bool SameElement(const Element& a,const Element& b){
         BOOL same=FALSE;return SUCCEEDED(automation->CompareElements(a.Get(),b.Get(),&same))&&same;
     }
-    // Diagnostic selector only. The scheduled route retains its existing strict
-    // selector and all target/model/effort checks.
+    // Shared verified composer selector. Scheduled callers additionally check
+    // the scoped document identity before any setting or draft mutation.
     Element DiagnosticComposerOnce(const Element& original,bool raw){
         Element found;
         int marked=0,eligible=0;
@@ -601,7 +608,7 @@ struct Desktop {
             (count==1&&matched?(wantEnabled?L" (enabled)":L" (disabled)"):L" (state not verified)"));
         return count==1&&matched;
     }
-    // Explicit diagnostic only; never call any Send or prompt mutation.
+    // Model controls never call Send or mutate the prompt.
     struct ModelOption {
         std::wstring name;
         bool older=false,selected=false,enabled=false;
@@ -774,7 +781,7 @@ struct Desktop {
                 effortSeen|=n==effort||n.ends_with(std::wstring(L" ")+effort);
         }
         log.line(L"Picker descendant labels: "+(labels.empty()?L"(not exposed)":labels));
-        return modelSeen&&effortSeen?labels:L"";
+        return (labels==L"Instant"||(modelSeen&&effortSeen))?labels:L"";
     }
     void InspectPower(const Element& power){
         log.line(L"*** Power menu item properties (read-only)");
@@ -915,6 +922,8 @@ struct Desktop {
             log.line(L"Slider focus type="+std::to_wstring(Type(focus))+L" name="+
                 (SafeDiagnosticLabel(focusName)?focusName:L"(redacted)"));
             Check(scoped,L"Keyboard focus is outside the verified slider popup; no key sent.");
+            if(key==VK_LEFT||key==VK_RIGHT)Check(Type(focus)==UIA_MenuItemControlTypeId&&focusName==L"Power",
+                L"Keyboard focus is not the verified Power item; no arrow sent.");
         }
         std::vector<INPUT> inputs;
         auto append=[&](WORD vk,bool up){
@@ -994,39 +1003,72 @@ struct Desktop {
         }while(std::chrono::steady_clock::now()<deadline);
         throw Failure{L"Closed picker labels not verified; inspect manually. No repeat."};
     }
-    void TestSlider(){
-        log.line(L"*** Keyboard slider diagnostic. No chevron, prompt or Send.");
+    void BringForeground(bool diagnostic){
         if(!Foreground()){
             BOOL raised=SetForegroundWindow(window);
-            log.line(raised?L"SetForegroundWindow returned true.":L"SetForegroundWindow returned false; bring ChatGPT forward if needed.");
+            log.line(raised?L"SetForegroundWindow returned true.":L"SetForegroundWindow returned false.");
         }
-        auto deadline=std::chrono::steady_clock::now()+15s;
+        auto deadline=std::chrono::steady_clock::now()+(diagnostic?15s:3s);
         while(!Foreground()&&std::chrono::steady_clock::now()<deadline)std::this_thread::sleep_for(200ms);
         Check(Foreground(),L"ChatGPT did not reach foreground; no picker action.");
-        auto editor=WaitDiagnosticComposer({},L"Slider test");
+    }
+    std::wstring ClosedDefaultLabels(const Element& editor){
         ModelGuard(editor);
-        auto originalLabels=PickerLabels();
-        auto wasOpen=PickerExpanded();
-        Check(wasOpen&&!*wasOpen&&!originalLabels.empty(),L"Start with picker closed and readable model/effort labels; no key sent.");
+        auto open=PickerExpanded();
+        Check(open&&!*open,L"Start with the model picker closed; no action.");
+        auto labels=PickerLabels();
+        Check(DefaultSliderPosition(labels).has_value(),L"Closed picker is not a supported Default slider state.");
+        return labels;
+    }
+    std::wstring MoveDefaultSlider(const Element& editor,std::wstring labels,int wanted,const ChatUrl* target=nullptr){
+        auto position=DefaultSliderPosition(labels);
+        Check(position&&wanted>=0&&wanted<5,L"Unsupported Default slider position.");
+        for(int i=0;i<4&&*position!=wanted;++i){
+            if(target)Check(Current(*target),L"Conversation changed before slider action.");
+            const int next=*position+(wanted>*position?1:-1);
+            OpenSliderFromClosed(editor,labels);
+            if(target)Check(Current(*target),L"Conversation changed before slider arrow.");
+            SliderKey(editor,next>*position?VK_RIGHT:VK_LEFT);
+            std::this_thread::sleep_for(350ms);
+            labels=CloseSliderAndRead(editor);
+            position=DefaultSliderPosition(labels);
+            Check(position&&*position==next,L"Unexpected slider transition; no repeat. Inspect model settings manually.");
+            if(target)Check(Current(*target),L"Conversation changed after slider action.");
+        }
+        Check(*position==wanted,L"Requested Default slider position not verified.");
+        return labels;
+    }
+    bool SelectedDefaultSlider(const Element& editor,int wanted){
+        auto labels=ClosedDefaultLabels(editor);
+        return DefaultSliderPosition(labels)==wanted;
+    }
+    void TestSlider(){
+        log.line(L"*** Five-position Default keyboard slider diagnostic. No chevron, prompt or Send.");
+        BringForeground(true);
+        auto editor=WaitDiagnosticComposer({},L"Slider test");
+        auto original=ClosedDefaultLabels(editor);
+        const int start=*DefaultSliderPosition(original);
         try{
-            OpenSliderFromClosed(editor,originalLabels);
-            // Right from a likely lower endpoint; otherwise Left. No retry at an endpoint.
-            WORD step=(originalLabels.find(L"Instant")!=originalLabels.npos||originalLabels.find(L"Light")!=originalLabels.npos)?VK_RIGHT:VK_LEFT;
-            SliderKey(editor,step);
-            std::this_thread::sleep_for(350ms);
-            auto changed=CloseSliderAndRead(editor);
-            Check(changed!=originalLabels,L"Arrow did not produce a verified change; no reverse arrow sent.");
-            log.line(L"Verified changed picker labels: "+changed);
-            OpenSliderFromClosed(editor,changed);
-            SliderKey(editor,step==VK_LEFT?VK_RIGHT:VK_LEFT);
-            std::this_thread::sleep_for(350ms);
-            auto restored=CloseSliderAndRead(editor);
-            Check(restored==originalLabels,L"Original labels not restored; inspect manually.");
-            log.line(L"Original picker labels restored; picker closed. No Send attempted.");
+            auto labels=MoveDefaultSlider(editor,original,0);
+            labels=MoveDefaultSlider(editor,labels,4);
+            labels=MoveDefaultSlider(editor,labels,start);
+            Check(labels==original,L"Original labels not restored; inspect manually.");
+            log.line(L"All five positions verified; original picker labels restored. No Send attempted.");
         }catch(const Failure& f){
             log.line(f.message);log.line(L"*** Failure control views (read-only). No Send attempted.");
             Dump(false,true);Dump(true,true);throw;
         }
+    }
+    ChatUrl ResolveTarget(const Job& job){
+        const auto project=ProjectPage(job.projectUrl);
+        Check(project.has_value(),L"Invalid project URL.");
+        log.line(job.latest?L"Resolving latest displayed project conversation.":L"Resolving explicit project conversation.");
+        auto target=job.latest?Latest(*project):*ParseUrl(job.chatUrl);
+        Check(SameProject(*project,target)&&!target.conversation.empty(),L"App route requires an explicitly project-scoped conversation URL.");
+        Navigate(target);
+        Check(Current(target),L"Cannot verify current scoped conversation.");
+        log.line(L"Verified scoped document identity.");
+        return target;
     }
     void DiscoverModels(){
         log.line(L"*** Model discovery. No prompt insertion or Send.");
@@ -1154,28 +1196,56 @@ bool InspectDesktopApp(std::wstring& message,bool menus,bool composer,bool delay
         message+=log.path.wstring();return ok;
     }catch(...){message=L"Could not produce UI Automation diagnostic.";return false;}
 }
+bool VerifyDesktopTarget(const Job& job,std::wstring& message){
+    try{
+        Apartment a;Check(SUCCEEDED(a.hr),L"COM initialization failed.");
+        Log log(L"DesktopAppTargetDiagnostic.txt");Check(log.out.good(),L"Cannot open target diagnostic.");
+        bool ok=false;
+        try{
+            Check(ValidJob(job),L"Invalid project, conversation or task.");
+            Desktop d(log);d.BringForeground(true);d.Dump();
+            auto target=d.ResolveTarget(job);
+            auto edit=d.WaitDiagnosticComposer({},L"target only");
+            Check(d.Current(target)&&d.Foreground()&&edit,L"Conversation or composer not verified.");
+            message=L"Verified scoped conversation and composer. No model change, prompt or Send.";
+            ok=true;
+        }catch(const Failure& f){log.line(f.message);message=f.message;}
+        message+=L"\n"+log.path.wstring();return ok;
+    }catch(...){message=L"Could not run target diagnostic. Nothing sent.";return false;}
+}
 Result RunDesktopJob(const Job& job){
     bool attempted=false;
     try{
         Apartment a;Check(SUCCEEDED(a.hr),L"COM initialization failed.");
-        Log log;Check(log.out.good(),L"Cannot open diagnostic file.");
+        Log log(L"DesktopAppJobDiagnostic.txt");Check(log.out.good(),L"Cannot open diagnostic file.");
         try{
             Check(ValidJob(job),L"Invalid project, conversation or task.");
-            Desktop d(log);d.Dump();
-            auto project=*ParseUrl(job.projectUrl);
-            auto target=job.latest?d.Latest(project):*ParseUrl(job.chatUrl);
-            Check(SameProject(project,target),L"App route requires an explicitly project-scoped conversation URL.");
-            d.Navigate(target);log.line(L"Verified scoped document identity.");
-            d.Choose(L"Model selector",job.task.model);d.Choose(L"Reasoning effort",job.task.effort);
-            Check(d.Current(target),L"App conversation changed before editing.");
-            auto edit=d.Composer();auto old=Value(edit);
-            Check(old&&old->empty(),L"Cannot verify empty app composer; no draft changed.");
-            SetComposerValue(edit,job.task.prompt);
-            auto entered=Value(d.Composer());Check(entered&&*entered==job.task.prompt,L"App draft not verified; left unsent.");
+            auto wanted=DefaultSliderTask(job.task.model,job.task.effort);
+            Check(wanted.has_value(),L"Task model/reasoning is not one of the five supported Default slider positions.");
+            Desktop d(log);d.BringForeground(false);d.Dump();
+            auto target=d.ResolveTarget(job);
+            auto edit=d.WaitDiagnosticComposer({},L"scheduled target");
+            Check(d.Current(target)&&d.Foreground()&&ReadComposer(edit,log,L"scheduled initial").Is(L"")&&d.DiagnosticSendState(false),
+                L"Target or empty app composer not verified; no settings or draft changed.");
+            auto labels=d.ClosedDefaultLabels(edit);
+            d.MoveDefaultSlider(edit,labels,*wanted,&target);
+            auto current=d.WaitDiagnosticComposer(edit,L"scheduled before insertion");
+            Check(d.SelectedDefaultSlider(current,*wanted)&&d.Current(target)&&d.Foreground()&&
+                ReadComposer(current,log,L"scheduled before insertion").Is(L"")&&d.DiagnosticSendState(false),
+                L"Target, mode or empty app composer not verified; no draft changed.");
+            SetComposerValue(current,job.task.prompt);
+            std::this_thread::sleep_for(350ms);
+            auto entered=d.WaitDiagnosticComposer(edit,L"scheduled after insertion");
+            Check(ReadComposer(entered,log,L"scheduled readback").Is(job.task.prompt)&&d.DiagnosticSendState(true),
+                L"App draft or Send control not verified; left unsent.");
             auto send=d.Unique(d.Scan(d.root),[](auto& e){auto n=Name(e);return Type(e)==UIA_ButtonControlTypeId&&(n==L"Send prompt"||n==L"Send message"||n==L"Send");});
             auto invoke=Pattern<IUIAutomationInvokePattern>(send,UIA_InvokePatternId);
-            Check(invoke&&d.Current(target)&&d.Selected(L"Model selector",job.task.model)&&d.Selected(L"Reasoning effort",job.task.effort),L"Final app target or controls not verified; draft left unsent.");
-            auto final=Value(d.Composer());Check(final&&*final==job.task.prompt,L"Final app prompt changed; left unsent.");
+            auto final=d.WaitDiagnosticComposer(edit,L"scheduled final");
+            Check(invoke&&d.SelectedDefaultSlider(final,*wanted)&&ReadComposer(final,log,L"scheduled final").Is(job.task.prompt)&&
+                d.DiagnosticSendState(true)&&d.Current(target)&&d.Foreground(),
+                L"Final target, mode, prompt or Send not verified; draft left unsent.");
+            auto freshSend=d.Unique(d.Scan(d.root),[](auto& e){auto n=Name(e);return Type(e)==UIA_ButtonControlTypeId&&(n==L"Send prompt"||n==L"Send message"||n==L"Send");});
+            Check(d.SameElement(send,freshSend)&&d.Current(target)&&d.Foreground(),L"Send or target changed; draft left unsent.");
             // Mark before invoking, never repeat after this point. UIA cannot yet reliably prove delivery.
             log.line(L"Attempting one Send Invoke; no auto retry.");
             attempted=true;HRESULT hr=invoke->Invoke();

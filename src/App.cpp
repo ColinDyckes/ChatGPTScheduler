@@ -228,7 +228,7 @@ protected:
         if(!status.Create(this)||!status.SetIndicators(indicators,1))return -1;
         if(!pane.Create(L"Projects",this,CRect(0,0,Px(m_hWnd,250),Px(m_hWnd,600)),TRUE,ID_PROJECTS_PANE,WS_CHILD|WS_VISIBLE|WS_CLIPSIBLINGS|WS_CLIPCHILDREN|CBRS_LEFT))return -1;
         pane.EnableDocking(CBRS_ALIGN_ANY);DockPane(&pane);Status(L"Ready — open a project to begin");
-        UiTrace("Scheduler V0.1.12 startup");
+        UiTrace("Scheduler V0.1.13 startup");
         if(!SetTimer(kSchedulerTimer,500,nullptr))return -1;return 0;
     }
     afx_msg void OnTimer(UINT_PTR id){
@@ -337,7 +337,7 @@ class ProjectView:public CScrollView{
         if(!P())return false;auto p=CurrentProject();
         if(p.name.empty()){Message(L"Enter a project name.");return false;}
         if(!p.projectUrl.empty()){
-            auto u=ParseUrl(p.projectUrl);if(!u||u->project.empty()||!u->conversation.empty()){Message(L"Enter a valid ChatGPT project URL ending in /project.");return false;}
+            auto u=ProjectPage(p.projectUrl);if(!u){Message(L"Enter a valid ChatGPT project page or scoped conversation URL.");return false;}
             p.projectUrl=u->canonical;
         }
         if(!p.chatUrl.empty()){auto c=ParseUrl(p.chatUrl);if(!c||c->conversation.empty()){Message(L"Enter a valid conversation URL.");return false;}p.chatUrl=c->canonical;}
@@ -347,7 +347,7 @@ class ProjectView:public CScrollView{
     void Queue(bool immediate){
         if(!P())return;
         auto p=CurrentProject();auto t=CurrentTask();
-        Job j;j.name=p.name+L" / "+t.name;j.projectUrl=p.projectUrl;j.chatUrl=p.chatUrl;j.latest=p.latest;j.browser=p.browser;j.task=std::move(t);j.due=Now();
+        Job j;j.name=p.name+L" / "+t.name;if(auto u=ProjectPage(p.projectUrl))j.projectUrl=u->canonical;j.chatUrl=p.chatUrl;j.latest=p.latest;j.browser=p.browser;j.task=std::move(t);j.due=Now();
         if(p.name.empty()||!ValidTask(j.task)||!ValidJob(j)){Message(L"Configure a valid project, target conversation, prompt, model and reasoning effort first.");return;}
         if(!immediate){
             int mode=when.GetCurSel();
@@ -375,8 +375,8 @@ protected:
         AddEdit(name,IDC_PROJECT_NAME);AddEdit(projectUrl,IDC_PROJECT_URL);AddEdit(chatUrl,IDC_CHAT_URL);AddEdit(taskName,IDC_TASK_NAME);AddEdit(prompt,IDC_PROMPT,true);AddEdit(delay,IDC_DELAY);
         AddCombo(target,IDC_TARGET);target.AddString(L"Latest (top project conversation)");target.AddString(L"Specific conversation URL");
         AddCombo(browser,IDC_BROWSER);browser.AddString(L"Microsoft Edge");browser.AddString(L"Google Chrome");browser.AddString(L"ChatGPT Windows app (experimental)");
-        AddCombo(task,IDC_TASK);AddCombo(model,IDC_MODEL,true);model.AddString(L"GPT-6.2 Sol");
-        AddCombo(effort,IDC_EFFORT,true);for(auto t:{L"Low",L"Medium",L"High",L"Extra High"})effort.AddString(t);
+        AddCombo(task,IDC_TASK);AddCombo(model,IDC_MODEL,true);model.AddString(L"GPT-6.2 Sol");model.AddString(L"GPT-6.3 Astra");
+        AddCombo(effort,IDC_EFFORT,true);for(auto t:{L"Instant",L"Low",L"Light",L"Medium",L"High",L"Extra High"})effort.AddString(t);
         AddCombo(when,IDC_SCHEDULE_MODE);when.AddString(L"After delay");when.AddString(L"At local date and time");when.SetCurSel(0);Text(delay,L"00:05:00");
         datetime.Create(WS_CHILD|WS_VISIBLE|WS_TABSTOP|DTS_SHORTDATEFORMAT,CRect(),this,IDC_DATE);
         datetime.SetFont(&font);datetime.SetFormat(L"yyyy-MM-dd  HH:mm:ss");CTime future=CTime::GetCurrentTime()+CTimeSpan(0,0,5,0);datetime.SetTime(&future);
@@ -396,7 +396,14 @@ protected:
     afx_msg void OnTaskSelect(){if(!refreshing){int i=task.GetCurSel();if(i!=taskIndex){if(CanChangeTask()){taskIndex=i;LoadTask();}else task.SetCurSel(taskIndex);}}}
     afx_msg void OnSaveProject(){SaveProjectFields();}
     afx_msg void OnOpenBrowser(){
-        if(!P())return;auto p=CurrentProject();if(p.browser==Browser::DesktopApp){app.InspectApp();return;}auto url=p.latest?p.projectUrl:p.chatUrl;
+        if(!P())return;auto p=CurrentProject();if(p.browser==Browser::DesktopApp){
+            if(app.Busy()){Message(L"Wait for the running job before testing navigation.");return;}
+            Job j;j.browser=p.browser;j.latest=p.latest;j.chatUrl=p.chatUrl;j.task=CurrentTask();
+            if(auto u=ProjectPage(p.projectUrl))j.projectUrl=u->canonical;
+            if(!ValidJob(j)){Message(L"Configure a valid project, conversation and task first.");return;}
+            try{auto f=std::async(std::launch::async,[j]{std::wstring m;VerifyDesktopTarget(j,m);return m;});Message(f.get());}
+            catch(...){Message(L"Could not test target navigation.");}return;
+        }auto url=p.latest?p.projectUrl:p.chatUrl;
         if(url.empty()){url=L"https://chatgpt.com/";}
         std::wstring error;if(!OpenBrowser(p.browser,url,error))Message(error,MB_OK|MB_ICONERROR);
     }
@@ -555,7 +562,7 @@ void SchedulerApp::Cancel(uint64_t id){
         if(!Save(false)){j=old;Message(L"Could not persist cancellation.",MB_OK|MB_ICONERROR);return;}Refresh();return;
     }
 }
-void SchedulerApp::About(){Message(L"ChatGPT Scheduler 0.1.12\nNative C++20 / MFC MDI.\nIsolated Edge/Chrome and experimental ChatGPT Windows app UI Automation.\nNo credentials stored by the scheduler.");}
+void SchedulerApp::About(){Message(L"ChatGPT Scheduler 0.1.13\nNative C++20 / MFC MDI.\nIsolated Edge/Chrome and experimental ChatGPT Windows app UI Automation.\nNo credentials stored by the scheduler.");}
 void SchedulerApp::InspectApp(){AppDiagnostic(false,false);}
 void SchedulerApp::InspectAppDelayed(){
     if(AfxMessageBox(L"After clicking OK, switch to ChatGPT and open the model slider or model list within five seconds. Leave it open while the read-only inspection runs.",MB_OKCANCEL|MB_ICONINFORMATION)==IDOK)AppDiagnostic(false,false,true);
@@ -564,7 +571,7 @@ void SchedulerApp::DiscoverAppModels(){
     if(AfxMessageBox(L"Model discovery temporarily changes the model and, if accessible, reasoning effort in the current ChatGPT conversation. It attempts to restore the original settings, but manual restoration may be needed. No prompt is submitted. Choose OK, switch to ChatGPT and open its slider popup (without the chevron). The test waits up to 30 seconds for that popup. Leave ChatGPT foreground until the test finishes.",MB_OKCANCEL|MB_ICONWARNING)==IDOK)AppDiagnostic(false,false,false,true);
 }
 void SchedulerApp::TestAppSlider(){
-    if(AfxMessageBox(L"Start with the ChatGPT model picker CLOSED. The scheduler opens the picker, moves one step, closes it to verify the new labels, then reopens and reverses the step to restore the original labels. If Windows does not foreground ChatGPT, switch to it within 15 seconds but do not click the picker. Do not touch the mouse or keyboard during the test. Inspect settings if interrupted. No prompt is submitted.",MB_OKCANCEL|MB_ICONWARNING)==IDOK)AppDiagnostic(false,false,false,false,true);
+    if(AfxMessageBox(L"Start with the ChatGPT model picker CLOSED. The scheduler visits all five Default slider positions, closing and verifying after each arrow, then restores the original position. If Windows does not foreground ChatGPT, switch to it within 15 seconds but do not click the picker. Do not touch the mouse or keyboard during the test. Inspect settings if interrupted. No prompt is submitted.",MB_OKCANCEL|MB_ICONWARNING)==IDOK)AppDiagnostic(false,false,false,false,true);
 }
 void SchedulerApp::InspectAppMenus(){AppDiagnostic(true,false);}
 void SchedulerApp::TestAppComposer(){
