@@ -30,6 +30,17 @@ std::wstring Get(CWnd& w){CString s;w.GetWindowText(s);return s.GetString();}
 void Message(const std::wstring& text,UINT flags=MB_OK|MB_ICONINFORMATION){AfxMessageBox(Cs(text),flags);}
 std::wstring Trim(std::wstring s){auto a=s.find_first_not_of(L" \t\r\n");if(a==s.npos)return {};return s.substr(a,s.find_last_not_of(L" \t\r\n")-a+1);}
 CString DateLabel(int64_t t){return CTime(static_cast<__time64_t>(t)).Format(L"%Y-%m-%d %H:%M:%S");}
+bool UiMenuActive(){
+    GUITHREADINFO info{};info.cbSize=sizeof(info);
+    return CMFCPopupMenu::GetActiveMenu()!=nullptr||
+        (GetGUIThreadInfo(GetCurrentThreadId(),&info)&&(info.flags&(GUI_INMENUMODE|GUI_SYSTEMMENUMODE|GUI_POPUPMENUMODE)));
+}
+void UiTrace(const char* event){
+    try{
+        std::ofstream out(LocalDirectory()/L"SchedulerUiDiagnostic.txt",std::ios::app);
+        out<<Now()<<" "<<event<<"\n";
+    }catch(...){}
+}
 class ProjectView;class MainFrame;
 
 class SchedulerApp:public CWinAppEx{
@@ -154,8 +165,24 @@ protected:
     }
     afx_msg void OnJobDblClick(NMHDR* hdr,LRESULT*r){
         *r=0;
+        UiTrace("Job list NM_DBLCLK");
         auto hit=reinterpret_cast<NMITEMACTIVATE*>(hdr);
-        if(!hit||hit->iItem<0||hit->iItem>=jobs.GetItemCount())return;
+        if(!hit||hit->hdr.hwndFrom!=jobs.GetSafeHwnd()||hit->iItem<0||hit->iItem>=jobs.GetItemCount()||UiMenuActive()){
+            UiTrace("Job details suppressed: invalid row or active menu");return;
+        }
+        LVHITTESTINFO test{};test.pt=hit->ptAction;
+        if(jobs.SubItemHitTest(&test)!=hit->iItem||!(test.flags&LVHT_ONITEM)){
+            UiTrace("Job details suppressed: pointer did not hit notified row");return;
+        }
+        // Require a physical mouse-message position over the same job row.
+        DWORD packed=GetMessagePos();
+        CPoint actual(static_cast<short>(LOWORD(packed)),static_cast<short>(HIWORD(packed)));
+        jobs.ScreenToClient(&actual);
+        LVHITTESTINFO actualHit{};actualHit.pt=actual;
+        if(jobs.SubItemHitTest(&actualHit)!=hit->iItem||!(actualHit.flags&LVHT_ONITEM)){
+            UiTrace("Job details suppressed: message position outside notified row");return;
+        }
+        UiTrace("Opening job details from verified double click");
         auto id=static_cast<uint64_t>(jobs.GetItemData(hit->iItem));for(auto const& j:app.store.jobs)if(j.id==id){
             CString s;s.Format(L"%s\n%s\nDue: %s\nStarted: %s\nFinished: %s\n\n%s",Cs(j.name).GetString(),StateName(j.state),DateLabel(j.due).GetString(),
                 j.started?DateLabel(j.started).GetString():L"—",j.finished?DateLabel(j.finished).GetString():L"—",Cs(j.message).GetString());
@@ -177,11 +204,9 @@ class MainFrame:public CMDIFrameWndEx{
     CStatusBar status;
     static constexpr UINT_PTR kSchedulerTimer=0x53434844;
     bool paneRefreshPending=false;
-    bool MenuActive(){
-        GUITHREADINFO info{};info.cbSize=sizeof(info);
-        return CMFCPopupMenu::GetActiveMenu()!=nullptr||
-            (GetGUIThreadInfo(GetCurrentThreadId(),&info)&&(info.flags&(GUI_INMENUMODE|GUI_SYSTEMMENUMODE|GUI_POPUPMENUMODE)));
-    }
+    bool menuObserved=false;
+    bool MenuActive(){return UiMenuActive();}
+
 public:
     void RefreshPane(){
         if(MenuActive()){paneRefreshPending=true;return;}
@@ -203,10 +228,15 @@ protected:
         if(!status.Create(this)||!status.SetIndicators(indicators,1))return -1;
         if(!pane.Create(L"Projects",this,CRect(0,0,Px(m_hWnd,250),Px(m_hWnd,600)),TRUE,ID_PROJECTS_PANE,WS_CHILD|WS_VISIBLE|WS_CLIPSIBLINGS|WS_CLIPCHILDREN|CBRS_LEFT))return -1;
         pane.EnableDocking(CBRS_ALIGN_ANY);DockPane(&pane);Status(L"Ready — open a project to begin");
+        UiTrace("Scheduler V0.1.12 startup");
         if(!SetTimer(kSchedulerTimer,500,nullptr))return -1;return 0;
     }
     afx_msg void OnTimer(UINT_PTR id){
         if(id==kSchedulerTimer){
+            const bool active=MenuActive();
+            if(active!=menuObserved){UiTrace(active?"Menu tracking began":"Menu tracking ended");menuObserved=active;}
+            // Do not launch a due job or process any refresh during modal menu tracking.
+            if(active)return;
             app.Pump();
             if(paneRefreshPending&&!MenuActive())RefreshPane();
             return;
@@ -510,6 +540,7 @@ void SchedulerApp::Pump(){
     }
     auto it=store.jobs.end();for(auto i=store.jobs.begin();i!=store.jobs.end();++i)if(i->state==JobState::Pending&&i->due<=Now()&&(it==store.jobs.end()||i->due<it->due))it=i;
     if(it==store.jobs.end())return;
+    UiTrace("Due job dispatch started");
     it->state=JobState::Running;it->started=Now();it->message=L"Verifying project, browser and task before dispatch.";
     if(!Save(false)){it->state=JobState::Failed;it->message=L"Could not persist execution marker; no submission.";it->finished=Now();Refresh();frame->Status(it->message);return;}
     runningId=it->id;auto copy=*it;
@@ -524,7 +555,7 @@ void SchedulerApp::Cancel(uint64_t id){
         if(!Save(false)){j=old;Message(L"Could not persist cancellation.",MB_OK|MB_ICONERROR);return;}Refresh();return;
     }
 }
-void SchedulerApp::About(){Message(L"ChatGPT Scheduler 0.1.11\nNative C++20 / MFC MDI.\nIsolated Edge/Chrome and experimental ChatGPT Windows app UI Automation.\nNo credentials stored by the scheduler.");}
+void SchedulerApp::About(){Message(L"ChatGPT Scheduler 0.1.12\nNative C++20 / MFC MDI.\nIsolated Edge/Chrome and experimental ChatGPT Windows app UI Automation.\nNo credentials stored by the scheduler.");}
 void SchedulerApp::InspectApp(){AppDiagnostic(false,false);}
 void SchedulerApp::InspectAppDelayed(){
     if(AfxMessageBox(L"After clicking OK, switch to ChatGPT and open the model slider or model list within five seconds. Leave it open while the read-only inspection runs.",MB_OKCANCEL|MB_ICONINFORMATION)==IDOK)AppDiagnostic(false,false,true);
@@ -533,7 +564,7 @@ void SchedulerApp::DiscoverAppModels(){
     if(AfxMessageBox(L"Model discovery temporarily changes the model and, if accessible, reasoning effort in the current ChatGPT conversation. It attempts to restore the original settings, but manual restoration may be needed. No prompt is submitted. Choose OK, switch to ChatGPT and open its slider popup (without the chevron). The test waits up to 30 seconds for that popup. Leave ChatGPT foreground until the test finishes.",MB_OKCANCEL|MB_ICONWARNING)==IDOK)AppDiagnostic(false,false,false,true);
 }
 void SchedulerApp::TestAppSlider(){
-    if(AfxMessageBox(L"Start with the ChatGPT model picker CLOSED. The scheduler uses Ctrl+Shift+M, one Left/Right step, the reverse step to restore, and Escape. If Windows does not foreground ChatGPT, switch to it within 15 seconds but do not click the picker. Do not touch the mouse or keyboard during the test. Inspect settings if interrupted. No prompt is submitted.",MB_OKCANCEL|MB_ICONWARNING)==IDOK)AppDiagnostic(false,false,false,false,true);
+    if(AfxMessageBox(L"Start with the ChatGPT model picker CLOSED. The scheduler opens the picker, moves one step, closes it to verify the new labels, then reopens and reverses the step to restore the original labels. If Windows does not foreground ChatGPT, switch to it within 15 seconds but do not click the picker. Do not touch the mouse or keyboard during the test. Inspect settings if interrupted. No prompt is submitted.",MB_OKCANCEL|MB_ICONWARNING)==IDOK)AppDiagnostic(false,false,false,false,true);
 }
 void SchedulerApp::InspectAppMenus(){AppDiagnostic(true,false);}
 void SchedulerApp::TestAppComposer(){
