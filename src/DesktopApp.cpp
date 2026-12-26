@@ -63,10 +63,11 @@ std::optional<std::wstring> LegacyValue(const Element& e){
     }
     return {};
 }
+std::optional<ChatUrl> NativeUrl(const Element& e);
 std::optional<ChatUrl> Url(const Element& e){
     if(auto v=Value(e))if(auto u=ParseUrl(*v))return u;
-    if(auto v=LegacyValue(e))return ParseUrl(*v);
-    return {};
+    if(auto v=LegacyValue(e))if(auto u=ParseUrl(*v))return u;
+    return NativeUrl(e);
 }
 std::optional<DWORD> LegacyState(const Element& e){
     if(auto p=Pattern<IUIAutomationLegacyIAccessiblePattern>(e,UIA_LegacyIAccessiblePatternId)){
@@ -196,14 +197,122 @@ BOOL CALLBACK EnumAppChild(HWND hwnd,LPARAM arg){
     children.push_back({hwnd,WindowClass(hwnd)});return TRUE;
 }
 bool RendererClass(const std::wstring& name){return name==L"Chrome_RenderWidgetHostHWND";}
-bool HasIA2(const ComPtr<IAccessible>& accessible){
-    // Standard IAccessible2 IID; probe availability only, no third-party runtime/header.
-    static const GUID ia2={0xe89f726e,0xc4f4,0x4c19,{0xbb,0x19,0xb6,0x47,0xd7,0xfa,0x84,0x78}};
-    ComPtr<IUnknown> ext;
-    if(SUCCEEDED(accessible.Get()->QueryInterface(ia2,reinterpret_cast<void**>(ext.GetAddressOf())))&&ext)return true;
+// Read-only native IA2 ABI. Method order follows the published IAccessible2
+// interface (Linux Foundation specification); only get_attributes is called.
+// https://accessibility.linuxfoundation.org/a11yspecs/ia2/docs/html/interface_i_accessible2.html
+struct IA2LocaleAbi { BSTR language,country,variant; };
+struct __declspec(uuid("E89F726E-C4F4-4C19-BB19-B647D7FA8478")) IA2AttributesAbi : IAccessible {
+    virtual HRESULT STDMETHODCALLTYPE get_nRelations(long*)=0;
+    virtual HRESULT STDMETHODCALLTYPE get_relation(long,IUnknown**)=0;
+    virtual HRESULT STDMETHODCALLTYPE get_relations(long,IUnknown**,long*)=0;
+    virtual HRESULT STDMETHODCALLTYPE role(long*)=0;
+    virtual HRESULT STDMETHODCALLTYPE scrollTo(int)=0;
+    virtual HRESULT STDMETHODCALLTYPE scrollToPoint(int,long,long)=0;
+    virtual HRESULT STDMETHODCALLTYPE get_groupPosition(long*,long*,long*)=0;
+    virtual HRESULT STDMETHODCALLTYPE get_states(long*)=0;
+    virtual HRESULT STDMETHODCALLTYPE get_extendedRole(BSTR*)=0;
+    virtual HRESULT STDMETHODCALLTYPE get_localizedExtendedRole(BSTR*)=0;
+    virtual HRESULT STDMETHODCALLTYPE get_nExtendedStates(long*)=0;
+    virtual HRESULT STDMETHODCALLTYPE get_extendedStates(long,BSTR**,long*)=0;
+    virtual HRESULT STDMETHODCALLTYPE get_localizedExtendedStates(long,BSTR**,long*)=0;
+    virtual HRESULT STDMETHODCALLTYPE get_uniqueID(long*)=0;
+    virtual HRESULT STDMETHODCALLTYPE get_windowHandle(HWND*)=0;
+    virtual HRESULT STDMETHODCALLTYPE get_indexInParent(long*)=0;
+    virtual HRESULT STDMETHODCALLTYPE get_locale(IA2LocaleAbi*)=0;
+    virtual HRESULT STDMETHODCALLTYPE get_attributes(BSTR*)=0;
+};
+ComPtr<IA2AttributesAbi> IA2(const ComPtr<IAccessible>& a){
+    ComPtr<IA2AttributesAbi> ext;if(!a)return ext;
+    if(SUCCEEDED(a.As(&ext))&&ext)return ext;
     ComPtr<IServiceProvider> service;
-    if(FAILED(accessible.As(&service))||!service)return false;
-    return SUCCEEDED(service->QueryService(IID_IAccessible,ia2,reinterpret_cast<void**>(ext.ReleaseAndGetAddressOf())))&&ext;
+    if(SUCCEEDED(a.As(&service))&&service)
+        service->QueryService(IID_IAccessible,__uuidof(IA2AttributesAbi),reinterpret_cast<void**>(ext.ReleaseAndGetAddressOf()));
+    return ext;
+}
+bool HasIA2(const ComPtr<IAccessible>& accessible){return static_cast<bool>(IA2(accessible));}
+std::optional<std::wstring> IA2Attributes(const ComPtr<IAccessible>& a){
+    auto ia2=IA2(a);if(!ia2)return {};
+    BSTR b=nullptr;const HRESULT hr=ia2->get_attributes(&b);
+    if(SUCCEEDED(hr)&&b&&SysStringLen(b)<=8192)return Str(b);
+    SysFreeString(b);return {};
+}
+std::optional<std::wstring> StringProperty(const Element& e,PROPERTYID id){
+    VARIANT v;VariantInit(&v);
+    std::optional<std::wstring> result;
+    if(SUCCEEDED(e->GetCurrentPropertyValue(id,&v))&&v.vt==VT_BSTR&&v.bstrVal&&SysStringLen(v.bstrVal)<=8192)
+        result=std::wstring(v.bstrVal,SysStringLen(v.bstrVal));
+    VariantClear(&v);return result;
+}
+struct NativeAccessible {ComPtr<IAccessible> object;int childId=CHILDID_SELF;};
+NativeAccessible LegacyObject(const Element& e){
+    NativeAccessible result;
+    if(auto p=Pattern<IUIAutomationLegacyIAccessiblePattern>(e,UIA_LegacyIAccessiblePatternId)){
+        if(FAILED(p->GetIAccessible(result.object.GetAddressOf()))||FAILED(p->get_CurrentChildId(&result.childId)))result.object.Reset();
+    }
+    return result;
+}
+std::optional<std::wstring> NativeName(const NativeAccessible& a,bool value=false){
+    if(!a.object)return {};
+    VARIANT child;VariantInit(&child);child.vt=VT_I4;child.lVal=a.childId;
+    BSTR b=nullptr;HRESULT hr=value?a.object->get_accValue(child,&b):a.object->get_accName(child,&b);
+    if(SUCCEEDED(hr)&&b&&SysStringLen(b)<=8192)return Str(b);
+    SysFreeString(b);return {};
+}
+std::optional<ChatUrl> NativeUrl(const Element& e){
+    if(auto v=NativeName(LegacyObject(e),true))return ParseUrl(*v);
+    return {};
+}
+// Direct MSAA walk supplements UIA wrappers that cannot return IAccessible.
+// Only known navigation roles and title equality are examined; no raw data logged.
+struct ProjectMsaaBudget {size_t nodes=0,matches=0,projects=0;bool capped=false;};
+void ProbeMsaaProject(const ComPtr<IAccessible>& a,VARIANT child,int depth,ProjectMsaaBudget& budget,const Job& job,Log& log){
+    if(budget.nodes>=1200||depth>40){budget.capped=true;return;}
+    ++budget.nodes;
+    VARIANT role,state;VariantInit(&role);VariantInit(&state);
+    long r=0;bool visible=false;
+    if(SUCCEEDED(a->get_accRole(child,&role))&&role.vt==VT_I4)r=role.lVal;
+    if(SUCCEEDED(a->get_accState(child,&state))&&state.vt==VT_I4)visible=(state.lVal&(STATE_SYSTEM_INVISIBLE|STATE_SYSTEM_OFFSCREEN))==0;
+    VariantClear(&role);VariantClear(&state);
+    bool self=child.vt==VT_I4&&child.lVal==CHILDID_SELF;
+    if(visible&&(r==ROLE_SYSTEM_PUSHBUTTON||r==ROLE_SYSTEM_LINK||r==ROLE_SYSTEM_STATICTEXT||r==ROLE_SYSTEM_OUTLINEITEM||r==ROLE_SYSTEM_LISTITEM||r==ROLE_SYSTEM_GROUPING)){
+        BSTR b=nullptr;
+        if(SUCCEEDED(a->get_accName(child,&b))&&b&&SysStringLen(b)<=2048){
+            auto name=Str(b);b=nullptr;
+            if(DiagnosticTitleMatch(name,job.projectName)||name==L"Projects"){
+                bool projectHeader=name==L"Projects";
+                if(projectHeader)++budget.projects;else ++budget.matches;
+                std::wstring line=projectHeader?L"Direct MSAA Projects header":L"Direct MSAA title match";
+                line+=L" depth="+std::to_wstring(depth)+L" role="+std::to_wstring(r);
+                if(self){
+                    auto attrs=IA2Attributes(a);
+                    line+=L" IA2-attributes="+std::wstring(attrs?L"present":L"unavailable");
+                    if(auto wanted=ProjectPage(job.projectUrl);attrs&&wanted&&attrs->find(wanted->project)!=attrs->npos)line+=L"(project-key)";
+                }
+                log.line(line);
+            }
+        }
+        SysFreeString(b);
+    }
+    if(!self)return;
+    long n=0;if(FAILED(a->get_accChildCount(&n))||n<=0)return;
+    long take=std::min<long>(n,static_cast<long>(1200-budget.nodes));
+    if(take<n)budget.capped=true;if(take<=0)return;
+    std::vector<VARIANT> children(static_cast<size_t>(take));for(auto& v:children)VariantInit(&v);
+    long got=0;
+    if(SUCCEEDED(AccessibleChildren(a.Get(),0,take,children.data(),&got))){
+        for(long i=0;i<std::min(got,take);++i){
+            auto& v=children[static_cast<size_t>(i)];
+            if(budget.nodes>=1200){budget.capped=true;break;}
+            if(v.vt==VT_DISPATCH&&v.pdispVal){
+                ComPtr<IAccessible> nested;
+                if(SUCCEEDED(v.pdispVal->QueryInterface(IID_PPV_ARGS(nested.GetAddressOf())))&&nested){
+                    VARIANT own;VariantInit(&own);own.vt=VT_I4;own.lVal=CHILDID_SELF;
+                    ProbeMsaaProject(nested,own,depth+1,budget,job,log);
+                }
+            }else if(v.vt==VT_I4&&v.lVal!=CHILDID_SELF)ProbeMsaaProject(a,v,depth+1,budget,job,log);
+        }
+    }
+    for(auto& v:children)VariantClear(&v);
 }
 bool InteractiveRole(long role){
     return role==ROLE_SYSTEM_PUSHBUTTON||role==ROLE_SYSTEM_LINK||role==ROLE_SYSTEM_MENUITEM||
@@ -1059,22 +1168,120 @@ struct Desktop {
             Dump(false,true);Dump(true,true);throw;
         }
     }
-    // No-send Open target exploration only: a title can locate a candidate but
-    // cannot prove the project ID. Record counts and provider state, never names.
+    // Diagnostic-only title/attribute evidence. Even a unique match does not
+    // establish project membership; never used to authorize a scheduled Send.
     void ProbeProjectTitle(const Job& job,bool invoke){
         if(job.projectName.empty()){log.line(L"Project display name not available in snapshot.");return;}
+        auto exact=[&](std::wstring_view name){return name==job.projectName;};
+        auto normalized=[&](std::wstring_view name){return DiagnosticTitleMatch(name,job.projectName);};
         std::vector<Element> matches;
         size_t sidebarCount=0;
         for(auto& e:Scan(root))if(Sidebar(e)&&Visible(e)&&Enabled(e)&&Type(e)==UIA_ButtonControlTypeId){
-            ++sidebarCount;if(Name(e)==job.projectName)matches.push_back(e);
+            ++sidebarCount;if(exact(Name(e)))matches.push_back(e);
         }
         log.line(L"Visible sidebar buttons: "+std::to_wstring(sidebarCount)+L"; exact configured project-title candidates: "+std::to_wstring(matches.size()));
-        if(!invoke||matches.size()!=1||!Foreground())return;
-        log.line(L"Open target diagnostic: invoking unique title candidate only; identity is NOT verified. No prompt, model change or Send.");
-        InvokeNavigation(matches.front());std::this_thread::sleep_for(900ms);
+        if(!invoke)return; // Preserve existing scheduled route (even diagnostic title matches cannot authorize it).
+        log.line(L"V0.1.15 raw sidebar and IA2 project discovery. No prompt, model or Send.");
+        // The configured title can occur on a text descendant, not on its parent
+        // control. Do not log any actual title, URL, identifier or attribute data.
+        auto all=Scan(root,true,true);
+        size_t rawTitleCount=0,projectsHeaders=0;std::vector<Element> headers;
+        for(auto& e:all)if(Visible(e)){
+            auto n=Name(e);
+            if(normalized(n)){++rawTitleCount;log.line(L"Raw exact normalized project title: type="+std::to_wstring(Type(e))+L" class="+DiagnosticClass(e));}
+            if(n==L"Projects"){
+                ++projectsHeaders;log.line(L"Raw Projects label: type="+std::to_wstring(Type(e))+L" class="+DiagnosticClass(e));
+                if(Type(e)==UIA_ButtonControlTypeId&&Enabled(e))headers.push_back(e);
+            }
+        }
+        log.line(L"Raw title matches="+std::to_wstring(rawTitleCount)+L"; Projects labels="+std::to_wstring(projectsHeaders));
+        // A collapsed exact Projects-labelled button may be safely expanded
+        // during this explicitly requested no-send test. Never toggle unknown state.
+        if(headers.size()==1&&Foreground()){
+            auto header=headers.front();
+            auto expand=Pattern<IUIAutomationExpandCollapsePattern>(header,UIA_ExpandCollapsePatternId);
+            ExpandCollapseState state{};
+            if(expand&&SUCCEEDED(expand->get_CurrentExpandCollapseState(&state))&&state==ExpandCollapseState_Collapsed){
+                log.line(L"Expanding the unique collapsed Projects header for diagnostic.");
+                if(SUCCEEDED(expand->Expand())){std::this_thread::sleep_for(600ms);all=Scan(root,true,true);}
+            }
+        }
+        auto wanted=ProjectPage(job.projectUrl);
+        auto report=[&](const Element& e,const std::wstring& prefix,bool inspectNative){
+            auto name=Name(e);auto legacy=StringProperty(e,UIA_LegacyIAccessibleNamePropertyId);
+            size_t match=normalized(name)||(legacy&&normalized(*legacy));
+            std::wstring line=prefix+L" type="+std::to_wstring(Type(e))+L" class="+DiagnosticClass(e)+
+                L" uia-name="+(name.empty()?L"empty":exact(name)?L"exact":normalized(name)?L"normalized":L"other")+
+                L" legacy-name="+(!legacy?L"unavailable":legacy->empty()?L"empty":normalized(*legacy)?L"match":L"other");
+            for(auto id:{UIA_AutomationIdPropertyId,UIA_AriaRolePropertyId,UIA_AriaPropertiesPropertyId,UIA_HelpTextPropertyId}){
+                auto v=StringProperty(e,id);
+                if(v&&!v->empty()){
+                    line+=L" prop-"+std::to_wstring(id)+L"=present";
+                    if(wanted&&v->find(wanted->project)!=v->npos)line+=L"(project-key)";
+                    if(auto u=ParseUrl(*v);u&&wanted&&SameProject(*u,*wanted))line+=L"(scoped-url)";
+                }
+            }
+            if(inspectNative){
+                auto a=LegacyObject(e);auto nn=NativeName(a);auto nv=NativeName(a,true);
+                line+=L" MSAA-name="+std::wstring(!nn?L"unavailable":nn->empty()?L"empty":normalized(*nn)?L"match":L"other");
+                if(nn&&normalized(*nn))match=1;
+                line+=L" MSAA-value-kind="+std::wstring(UrlKind(nv));
+                if(nv){if(auto u=ParseUrl(*nv);u&&wanted&&SameProject(*u,*wanted))line+=L"(target-project)";}
+                if(a.childId==CHILDID_SELF){
+                    auto attrs=IA2Attributes(a.object);
+                    line+=L" IA2-attributes="+std::wstring(!attrs?L"unavailable":attrs->empty()?L"empty":L"present");
+                    if(attrs&&wanted){
+                        if(attrs->find(wanted->project)!=attrs->npos)line+=L"(project-key)";
+                        if(attrs->find(L"/g/g-p-")!=attrs->npos)line+=L"(project-route-marker)";
+                        if(attrs->find(L"/c/")!=attrs->npos)line+=L"(conversation-route-marker)";
+                    }
+                }
+            }
+            log.line(line);return match!=0;
+        };
+        std::vector<Element> candidates;size_t rows=0,descendants=0;bool capped=false;
+        for(auto& e:all){
+            if(Type(e)==UIA_DocumentControlTypeId&&Visible(e))report(e,L"Document",true);
+            if(!(Sidebar(e)&&Visible(e)&&Enabled(e)&&Type(e)==UIA_ButtonControlTypeId))continue;
+            if(++rows>40){capped=true;break;}
+            bool match=report(e,L"Sidebar row "+std::to_wstring(rows),true);
+            auto children=Scan(e,true,true);
+            size_t count=0;
+            for(auto& c:children){
+                if(++count>24||++descendants>250){capped=true;break;}
+                if(!Visible(c))continue;
+                // Child labels from UIA/MSAA can be exposed even when parent name is empty.
+                if(report(c,L"  descendant",true))match=true;
+            }
+            if(match)candidates.push_back(e);
+            if(capped)break;
+        }
+        log.line(L"Raw sidebar rows="+std::to_wstring(rows)+L"; inspected descendants="+std::to_wstring(descendants)+
+            L"; title-bearing rows="+std::to_wstring(candidates.size())+(capped?L" (capped; no title invocation)":L""));
+        if(candidates.size()!=1){
+            std::vector<HWND> windows{window};for(auto& c:children)if(RendererClass(c.klass)&&windows.size()<3)windows.push_back(c.hwnd);
+            for(auto hwnd:windows)if(auto a=RequestMsaa(hwnd,log)){
+                VARIANT own;VariantInit(&own);own.vt=VT_I4;own.lVal=CHILDID_SELF;
+                ProjectMsaaBudget budget;ProbeMsaaProject(a,own,0,budget,job,log);
+                log.line(L"Direct MSAA nodes="+std::to_wstring(budget.nodes)+L"; title matches="+std::to_wstring(budget.matches)+
+                    L"; Projects headers="+std::to_wstring(budget.projects)+(budget.capped?L" (capped)":L""));
+            }
+        }
+        if(capped||candidates.size()!=1||!Foreground())return;
+        // Re-enumerate the current tree immediately before invoking, and require
+        // the same visible, enabled row. This is a manual test only.
+        auto candidate=candidates.front();bool stillPresent=false;
+        for(auto& e:Scan(root,true,true))if(Sidebar(e)&&Visible(e)&&Enabled(e)&&SameElement(e,candidate)){stillPresent=true;break;}
+        if(!stillPresent||!Foreground())return;
+        log.line(L"Open target diagnostic: opening unique title-bearing row only; identity is NOT verified. No prompt, model change or Send.");
+        InvokeNavigation(candidate);std::this_thread::sleep_for(900ms);
         log.line(L"Post-navigation control view (read-only).");Dump();
-        auto project=ProjectPage(job.projectUrl);
-        log.line(project&&Current(*project)?L"Project URL now verified.":L"Project still not URL-verified.");
+        log.line(wanted&&Current(*wanted)?L"Project URL now verified.":L"Project still not URL-verified.");
+        if(wanted&&Current(*wanted)){
+            // If the first test revealed a real scoped route, the next Open
+            // target can use the existing strict Latest path normally.
+            log.line(L"Run Open target again to test strict scoped latest conversation navigation.");
+        }
     }
     ChatUrl ResolveTarget(const Job& job){
         const auto project=ProjectPage(job.projectUrl);

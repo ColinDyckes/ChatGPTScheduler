@@ -131,6 +131,22 @@ inline bool SameProject(const ChatUrl& a,const ChatUrl& b) {
     };
     return !a.project.empty() && !b.project.empty() && key(a.project)==key(b.project);
 }
+// Case-insensitive ASCII and collapsed whitespace for diagnostic title
+// matching only (never an identity assertion or permission to send).
+inline std::wstring NormalizeDiagnosticTitle(std::wstring_view title){
+    std::wstring out;bool space=false;
+    for(wchar_t c:title){
+        if(c==L' '||c==L'\t'||c==L'\r'||c==L'\n'||c==0xA0){space=!out.empty();continue;}
+        if(space){out+=L' ';space=false;}
+        if(c>=L'A'&&c<=L'Z')c+=L'a'-L'A';
+        out+=c;
+    }
+    return out;
+}
+inline bool DiagnosticTitleMatch(std::wstring_view first,std::wstring_view second){
+    auto a=NormalizeDiagnosticTitle(first),b=NormalizeDiagnosticTitle(second);
+    return !a.empty()&&a==b;
+}
 // Only diagnostic categories are exported, never the actual document address.
 inline const wchar_t* UrlKind(const std::optional<std::wstring>& value) {
     if(!value)return L"unavailable";

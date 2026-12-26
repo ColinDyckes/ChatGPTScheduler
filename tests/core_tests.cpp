@@ -29,6 +29,9 @@ int main(){
     assert(!CancelPending(pending,101)&&pending.finished==100);RecoverJob(pending,300);assert(pending.state==JobState::Cancelled);
     pending.projectId=0;assert(ReferencesProject(pending,config));pending.state=JobState::Running;assert(!CancelPending(pending,100));
     assert(ParseDelay(L"00:05:00")==300);assert(ParseDelay(L"1:02:03")==3723);assert(!ParseDelay(L"00:60:00"));assert(!ParseDelay(L"-1:00:00"));assert(!ParseDelay(L"00:00:00"));assert(!ParseDelay(L"1:2:3junk"));
+    assert(DiagnosticTitleMatch(L"  Example  Project\n",L"example project"));
+    assert(!DiagnosticTitleMatch(L"Example Project other",L"Example Project"));
+    assert(!DiagnosticTitleMatch(L"",L" "));
     assert(std::wstring_view(UrlKind(c->canonical))==L"scoped-conversation");
     assert(std::wstring_view(UrlKind(L"app://private/path"))==L"app-url");
     assert(SafeDiagnosticLabel(L"Select ChatGPT model"));assert(SafeDiagnosticLabel(L"GPT-6.2 Sol Medium"));
