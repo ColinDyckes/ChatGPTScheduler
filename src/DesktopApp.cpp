@@ -314,7 +314,7 @@ struct Desktop {
         }catch(const Failure& f){log.line(f.message);return -1;}
     }
     void DiscoverRenderer(){
-        log.line(L"V0.1.6 renderer probe (read-only accessibility requests).");
+        log.line(L"V0.1.7 renderer probe (read-only accessibility requests).");
         EnumChildWindows(window,EnumAppChild,reinterpret_cast<LPARAM>(&children));
         log.line(L"Child HWNDs: "+std::to_wstring(children.size())+(children.size()>=128?L" (capped)":L""));
         for(auto& c:children){
@@ -365,16 +365,21 @@ struct Desktop {
         else log.line(L"Retaining outer UIA root.");
         if(outerDocs==0&&renderersWithDocs!=1)log.line(L"No unique UIA document found; scheduled route will stop safely.");
     }
-    void Dump(){
-        log.line(L"V0.1.6 privacy-filtered diagnostic; unknown labels, addresses and transcript text omitted.");
-        auto controls=Scan(root,false);
+    void Dump(bool raw=false,bool menuDetails=false){
+        log.line(L"V0.1.7 privacy-filtered diagnostic; unknown labels, addresses and transcript text omitted.");
+        auto controls=Scan(root,false,raw);
         bool document=Type(root)==UIA_DocumentControlTypeId;
         for(auto& e:controls)document|=Type(e)==UIA_DocumentControlTypeId;
-        if(!document){log.line(L"No control-view document; listing raw-view controls for diagnosis only.");controls=Scan(root,false,true);}
+        if(!document&&!raw){log.line(L"No control-view document; listing raw-view controls for diagnosis only.");controls=Scan(root,false,true);}
         controls.insert(controls.begin(),root);
         for(auto& e:controls){
             auto t=Type(e);
-            if(t!=UIA_ButtonControlTypeId&&t!=UIA_HyperlinkControlTypeId&&t!=UIA_EditControlTypeId&&
+            // Delayed menu capture includes sliders and safely labelled static
+            // text, plus custom controls exposing the numeric RangeValue pattern.
+            auto range=menuDetails?Pattern<IUIAutomationRangeValuePattern>(e,UIA_RangeValuePatternId):ComPtr<IUIAutomationRangeValuePattern>{};
+            bool menuText=menuDetails&&t==UIA_TextControlTypeId&&SafeDiagnosticLabel(Name(e))&&!Sidebar(e);
+            bool extra=menuDetails&&(t==UIA_SliderControlTypeId||t==UIA_ThumbControlTypeId||t==UIA_ListControlTypeId||t==UIA_MenuBarControlTypeId||menuText||range);
+            if(!extra&&t!=UIA_ButtonControlTypeId&&t!=UIA_HyperlinkControlTypeId&&t!=UIA_EditControlTypeId&&
                 t!=UIA_DocumentControlTypeId&&t!=UIA_MenuItemControlTypeId&&t!=UIA_ListItemControlTypeId&&
                 t!=UIA_ComboBoxControlTypeId&&t!=UIA_TabItemControlTypeId&&t!=UIA_TreeItemControlTypeId&&
                 t!=UIA_GroupControlTypeId&&t!=UIA_PaneControlTypeId&&t!=UIA_MenuControlTypeId&&t!=UIA_RadioButtonControlTypeId&&t!=UIA_CheckBoxControlTypeId)continue;
@@ -389,6 +394,25 @@ struct Desktop {
             if(Pattern<IUIAutomationInvokePattern>(e,UIA_InvokePatternId))s+=L" Invoke";
             if(Pattern<IUIAutomationValuePattern>(e,UIA_ValuePatternId))s+=L" Value";
             if(Pattern<IUIAutomationTextPattern>(e,UIA_TextPatternId))s+=L" Text";
+            if(range){
+                s+=L" RangeValue";
+                double x=0;
+                if(SUCCEEDED(range->get_CurrentMinimum(&x)))s+=L" min="+std::to_wstring(x);else s+=L" min=unavailable";
+                if(SUCCEEDED(range->get_CurrentMaximum(&x)))s+=L" max="+std::to_wstring(x);else s+=L" max=unavailable";
+                if(SUCCEEDED(range->get_CurrentValue(&x)))s+=L" current="+std::to_wstring(x);else s+=L" current=unavailable";
+                if(SUCCEEDED(range->get_CurrentSmallChange(&x)))s+=L" small-change="+std::to_wstring(x);
+                if(SUCCEEDED(range->get_CurrentLargeChange(&x)))s+=L" large-change="+std::to_wstring(x);
+                BOOL ro=TRUE;if(SUCCEEDED(range->get_CurrentIsReadOnly(&ro)))s+=ro?L" read-only":L" writable";else s+=L" writable=unknown";
+            }
+            if(menuDetails&&(t==UIA_SliderControlTypeId||range)){
+                auto v=Value(e);auto lv=LegacyValue(e);
+                if(v&&SafeDiagnosticLabel(*v))s+=L" value-label="+*v;
+                if(lv&&SafeDiagnosticLabel(*lv))s+=L" legacy-label="+*lv;
+            }
+            if(menuDetails)if(auto p=Pattern<IUIAutomationTogglePattern>(e,UIA_TogglePatternId)){
+                ToggleState state{};s+=L" Toggle";
+                if(SUCCEEDED(p->get_CurrentToggleState(&state)))s+=L" state="+std::to_wstring(static_cast<int>(state));
+            }
             if(auto p=Pattern<IUIAutomationSelectionItemPattern>(e,UIA_SelectionItemPatternId)){
                 BOOL selected=FALSE;s+=L" SelectionItem";
                 if(SUCCEEDED(p->get_CurrentIsSelected(&selected)))s+=selected?L" selected":L" not-selected";
@@ -621,11 +645,24 @@ struct Desktop {
 
 };
 }
-bool InspectDesktopApp(std::wstring& message,bool menus,bool composer){
+bool InspectDesktopApp(std::wstring& message,bool menus,bool composer,bool delayed){
     try{
         Apartment a;Check(SUCCEEDED(a.hr),L"COM initialization failed.");
-        Log log(composer?L"DesktopAppComposerDiagnostic.txt":menus?L"DesktopAppMenuDiagnostic.txt":L"DesktopAppDiagnostic.txt");Check(log.out.good(),L"Cannot open diagnostic file.");
-        bool ok=true;try{Desktop d(log);d.Dump();if(menus)d.InspectMenus();if(composer)d.TestComposer();message=composer?L"Composer test completed; empty draft restored, nothing sent.\n":menus?L"Menu inspection completed; dismiss open menus manually.\n":L"Read-only UIA inspection completed.\n"; }
+        Log log(delayed?L"DesktopAppForegroundDiagnostic.txt":composer?L"DesktopAppComposerDiagnostic.txt":menus?L"DesktopAppMenuDiagnostic.txt":L"DesktopAppDiagnostic.txt");Check(log.out.good(),L"Cannot open diagnostic file.");
+        bool ok=true;try{
+            if(delayed){
+                Check(!menus&&!composer,L"Delayed capture must be read-only.");
+                log.line(L"Waiting five seconds for foreground model inspection.");std::this_thread::sleep_for(5s);
+            }
+            Desktop d(log);
+            if(delayed){
+                auto fg=GetForegroundWindow();
+                bool foreground=fg&&(fg==d.window||GetAncestor(fg,GA_ROOTOWNER)==d.window);
+                log.line(foreground?L"ChatGPT is foreground at capture.":L"ChatGPT is not foreground at capture; menu may be closed.");
+                log.line(L"*** Foreground control view (read-only).");d.Dump(false,true);
+                log.line(L"*** Foreground raw view (read-only).");d.Dump(true,true);
+            }else{d.Dump();if(menus)d.InspectMenus();if(composer)d.TestComposer();}
+            message=delayed?L"Foreground inspection complete; no controls changed.\n":composer?L"Composer test completed; empty draft restored, nothing sent.\n":menus?L"Menu inspection completed; dismiss open menus manually.\n":L"Read-only UIA inspection completed.\n"; }
         catch(const Failure& f){ok=false;log.line(f.message);message=f.message;message+=L"\n";}
         message+=log.path.wstring();return ok;
     }catch(...){message=L"Could not produce UI Automation diagnostic.";return false;}

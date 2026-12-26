@@ -57,8 +57,9 @@ public:
     afx_msg void LoginChrome();
     afx_msg void InspectApp();
     afx_msg void InspectAppMenus();
+    afx_msg void InspectAppDelayed();
     afx_msg void TestAppComposer();
-    void AppDiagnostic(bool menus,bool composer);
+    void AppDiagnostic(bool menus,bool composer,bool delayed=false);
     DECLARE_MESSAGE_MAP()
 } app;
 
@@ -390,6 +391,7 @@ BEGIN_MESSAGE_MAP(SchedulerApp,CWinAppEx)
     ON_COMMAND(ID_BROWSER_LOGIN_CHROME,LoginChrome)
     ON_COMMAND(ID_APP_INSPECT,InspectApp)
     ON_COMMAND(ID_APP_INSPECT_MENUS,InspectAppMenus)
+    ON_COMMAND(ID_APP_INSPECT_DELAYED,InspectAppDelayed)
     ON_COMMAND(ID_APP_TEST_COMPOSER,TestAppComposer)
 END_MESSAGE_MAP()
 
@@ -488,15 +490,18 @@ void SchedulerApp::Cancel(uint64_t id){
         if(!Save(false)){j=old;Message(L"Could not persist cancellation.",MB_OK|MB_ICONERROR);return;}Refresh();return;
     }
 }
-void SchedulerApp::About(){Message(L"ChatGPT Scheduler 0.1.6\nNative C++20 / MFC MDI.\nIsolated Edge/Chrome and experimental ChatGPT Windows app UI Automation.\nNo credentials stored by the scheduler.");}
+void SchedulerApp::About(){Message(L"ChatGPT Scheduler 0.1.7\nNative C++20 / MFC MDI.\nIsolated Edge/Chrome and experimental ChatGPT Windows app UI Automation.\nNo credentials stored by the scheduler.");}
 void SchedulerApp::InspectApp(){AppDiagnostic(false,false);}
+void SchedulerApp::InspectAppDelayed(){
+    if(AfxMessageBox(L"After clicking OK, switch to ChatGPT and open the model slider or model list within five seconds. Leave it open while the read-only inspection runs.",MB_OKCANCEL|MB_ICONINFORMATION)==IDOK)AppDiagnostic(false,false,true);
+}
 void SchedulerApp::InspectAppMenus(){AppDiagnostic(true,false);}
 void SchedulerApp::TestAppComposer(){
     if(AfxMessageBox(L"Confirm the currently open ChatGPT composer is empty. Temporarily insert and clear a fixed diagnostic draft? Do not interact with the app during the test. No message will be sent.",MB_YESNO|MB_ICONQUESTION)==IDYES)AppDiagnostic(false,true);
 }
-void SchedulerApp::AppDiagnostic(bool menus,bool composer){
+void SchedulerApp::AppDiagnostic(bool menus,bool composer,bool delayed){
     if(Busy()){Message(L"Wait for the running job before inspecting.");return;}
-    try{auto f=std::async(std::launch::async,[menus,composer]{std::wstring m;InspectDesktopApp(m,menus,composer);return m;});Message(f.get());}
+    try{auto f=std::async(std::launch::async,[menus,composer,delayed]{std::wstring m;InspectDesktopApp(m,menus,composer,delayed);return m;});Message(f.get());}
     catch(...){Message(L"Could not run UI Automation inspection.");}
 }
 void SchedulerApp::LoginEdge(){std::wstring e;if(!OpenBrowser(Browser::Edge,L"https://chatgpt.com/",e))Message(e,MB_OK|MB_ICONERROR);}

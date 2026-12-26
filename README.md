@@ -1,6 +1,6 @@
 # ChatGPT Scheduler for Windows
 
-**0.1.6 — composer rediscovery and retained-reference diagnostics; Windows build/runtime verification pending.**
+**0.1.7 — delayed read-only foreground model inspection; Windows build/runtime verification pending.**
 
 Native C++20 / MFC document-view application with true overlapping MDI child windows and a dockable project tree. It is an independent utility, not an official ChatGPT or OpenAI product.
 
@@ -10,7 +10,7 @@ Open `ChatGPTScheduler.sln` in Visual Studio 2026 with **Desktop development wit
 
 If using VS 2022, retarget the solution/toolset to v143 after installing its MFC component. C++/WinRT is used only for native Windows JSON parsing; no CLR, C#, .NET, Node, Python or external scripting engine is needed. No JavaScript is injected into the browser. The app uses native WinHTTP and Chromium DevTools Protocol (CDP).
 
-## Experimental desktop app backend (0.1.6)
+## Experimental desktop app backend (0.1.7)
 
 Open the installed ChatGPT Windows app normally, signed in, with its main window restored and companion window closed. Choose **Browser > Inspect ChatGPT app** to capture accessible controls, roles, names and supported patterns without sending anything. The local UTF-8 report is `%LOCALAPPDATA%\ChatGPTScheduler\DesktopAppDiagnostic.txt`; it is replaced per inspection/app job. Review it before sharing because interactive labels may contain private project/chat names. It does not record composer values or transcript text.
 
@@ -58,3 +58,5 @@ Copyright (c) 2026 WastedRhythm.
 The project source at this revision and subsequent GPL-licensed revisions is released under the **GNU General Public License, version 3 only (GPL-3.0-only)**. See [LICENSE](LICENSE). Distributed modified versions must comply with the GPL, including its corresponding-source and same-licence requirements. See [NOTICE](NOTICE) for the licensing history.
 
 The Windows SDK, Microsoft MFC runtime, and installed browsers are separate third-party components under their respective licences; they are not relicensed by this project. Before distributing compiled executables or bundling Microsoft libraries, confirm applicable GPLv3 System Library treatment or any needed linking permission and Microsoft redistribution terms. No compiled executable is distributed in this source candidate.
+
+V0.1.7: Browser > Inspect app after 5 seconds (read-only). Confirm, switch to ChatGPT and open the model slider or chevron list. Leave open until inspection finishes. DesktopAppForegroundDiagnostic.txt logs foreground status, control/raw views, slider RangeValue bounds/current/increments/read-only state, safe model labels and selection/toggle states. No control invocation or model selection. Run separately for each menu.

@@ -16,6 +16,7 @@ BEGIN
   MENUITEM "Open isolated &Edge", ID_BROWSER_LOGIN_EDGE
   MENUITEM "Open isolated &Chrome", ID_BROWSER_LOGIN_CHROME
   MENUITEM "Inspect ChatGPT &app", ID_APP_INSPECT
+  MENUITEM "Inspect app after 5 seconds (read-only)", ID_APP_INSPECT_DELAYED
   MENUITEM "Inspect app &menus (no send)", ID_APP_INSPECT_MENUS
   MENUITEM "Test app &composer (no send)", ID_APP_TEST_COMPOSER
  END
@@ -62,6 +63,7 @@ BEGIN
   MENUITEM "Open isolated &Edge", ID_BROWSER_LOGIN_EDGE
   MENUITEM "Open isolated &Chrome", ID_BROWSER_LOGIN_CHROME
   MENUITEM "Inspect ChatGPT &app", ID_APP_INSPECT
+  MENUITEM "Inspect app after 5 seconds (read-only)", ID_APP_INSPECT_DELAYED
   MENUITEM "Inspect app &menus (no send)", ID_APP_INSPECT_MENUS
   MENUITEM "Test app &composer (no send)", ID_APP_TEST_COMPOSER
  END
@@ -107,8 +109,8 @@ BEGIN
 END
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 0,1,6,0
- PRODUCTVERSION 0,1,6,0
+ FILEVERSION 0,1,7,0
+ PRODUCTVERSION 0,1,7,0
  FILEFLAGSMASK VS_FFI_FILEFLAGSMASK
 #ifdef _DEBUG
  FILEFLAGS VS_FF_DEBUG
@@ -123,9 +125,9 @@ VS_VERSION_INFO VERSIONINFO
    BLOCK "040904b0"
    BEGIN
     VALUE "FileDescription", "ChatGPT Scheduler"
-    VALUE "FileVersion", "0.1.6"
+    VALUE "FileVersion", "0.1.7"
     VALUE "ProductName", "ChatGPT Scheduler"
-    VALUE "ProductVersion", "0.1.6"
+    VALUE "ProductVersion", "0.1.7"
    END
   END
   BLOCK "VarFileInfo"
