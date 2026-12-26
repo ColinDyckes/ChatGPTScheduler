@@ -1412,7 +1412,7 @@ struct Desktop {
     // Walk only the nearest project-specific container. Reject a container
     // which also includes another expandable folder or a Projects section.
     // Never infer scope from a flat sequence of unrelated sidebar rows.
-    Element FirstProjectConversation(const Element& folder){
+    Element FirstProjectConversation(const Element& folder,std::vector<Element>* scopedRows=nullptr){
         ComPtr<IUIAutomationTreeWalker> walker;
         Check(SUCCEEDED(automation->get_RawViewWalker(walker.GetAddressOf()))&&walker,L"Raw project scope walker unavailable.");
         auto action=[](const Element& e){auto t=Type(e);return Sidebar(e)&&(t==UIA_ButtonControlTypeId||t==UIA_HyperlinkControlTypeId||t==UIA_TreeItemControlTypeId);};
@@ -1421,17 +1421,22 @@ struct Desktop {
         for(int depth=0;scope&&depth<=4;++depth){
             if(SameElement(scope,root)||Type(scope)==UIA_DocumentControlTypeId||Type(scope)==UIA_WindowControlTypeId)break;
             auto nodes=Scan(scope,true,true);nodes.insert(nodes.begin(),scope);
-            std::vector<Element> chats;int folders=0;bool after=false,boundary=false;
+            std::vector<Element> chats,seen;int folders=0,duplicateRepresentations=0;bool after=false,boundary=false;
             for(auto& e:nodes){
                 if(Name(e)==L"Projects")boundary=true;
                 if(!action(e))continue;
+                // Only UIA's positive CompareElements identity is sufficient
+                // to merge representations. Never deduplicate by name or bounds.
+                if(std::any_of(seen.begin(),seen.end(),[&](const auto& prior){return SameElement(prior,e);})){++duplicateRepresentations;continue;}
+                seen.push_back(e);
                 if(SameElement(e,folder)){++folders;after=true;continue;}
                 if(HasExpansionState(e)||Class(e).find(L"group/folder-row")!=std::wstring::npos){++folders;continue;}
                 if(!after){boundary=true;continue;}
                 chats.push_back(e);
             }
             log.line(L"Project scope depth="+std::to_wstring(depth)+L"; folders="+std::to_wstring(folders)+
-                L"; conversation-like rows="+std::to_wstring(chats.size())+L"; boundary="+std::to_wstring(boundary));
+                L"; conversation-like rows="+std::to_wstring(chats.size())+L"; boundary="+std::to_wstring(boundary)+
+                L"; duplicate UIA identities="+std::to_wstring(duplicateRepresentations));
             if(boundary||folders!=1)break;
             if(!chats.empty()){
                 auto first=chats.front();
@@ -1442,6 +1447,7 @@ struct Desktop {
                     RECT bounds{};Check(SUCCEEDED(chats[i]->get_CurrentBoundingRectangle(&bounds))&&bounds.top>=firstBounds.bottom,
                         L"Conversation rows are not in an unambiguous vertical order.");
                 }
+                if(scopedRows)*scopedRows=std::move(chats);
                 return first;
             }
             Element parent;if(FAILED(walker->GetParentElement(scope.Get(),parent.GetAddressOf())))break;
@@ -1461,7 +1467,7 @@ struct Desktop {
             ++sidebarCount;if(exact(Name(e)))matches.push_back(e);
         }
         log.line(L"Visible sidebar buttons: "+std::to_wstring(sidebarCount)+L"; exact configured project-title candidates: "+std::to_wstring(matches.size()));
-        log.line(L"V0.1.20 raw sidebar and IA2 project discovery. No prompt, model or Send.");
+        log.line(L"V0.1.21 raw sidebar and IA2 project discovery. No prompt, model or Send.");
         // The configured title can occur on a text descendant, not on its parent
         // control. Do not log any actual title, URL, identifier or attribute data.
         auto all=Scan(root,true,true);
@@ -1622,14 +1628,15 @@ struct Desktop {
         log.line(L"Verified scoped document identity.");
         return target;
     }
-    // All exposed rows (including offscreen rows) participate in ambiguity
-    // checks. Collapsed unloaded projects are not assumed to be enumerated.
+    // Project-name ambiguity is checked globally, including offscreen rows.
+    // Conversation-name ambiguity is checked in the verified project scope.
     std::vector<Element> NamedSidebarRows(std::wstring_view name){
         std::vector<Element> matches;
         for(auto& e:Scan(root,true,true)){
             const auto type=Type(e);
             if(Sidebar(e)&&(type==UIA_ButtonControlTypeId||type==UIA_HyperlinkControlTypeId||type==UIA_TreeItemControlTypeId)&&
-                DiagnosticTitleMatch(Name(e),name))matches.push_back(e);
+                DiagnosticTitleMatch(Name(e),name)&&
+                !std::any_of(matches.begin(),matches.end(),[&](const auto& prior){return SameElement(prior,e);}))matches.push_back(e);
         }
         return matches;
     }
@@ -1645,8 +1652,24 @@ struct Desktop {
         Check(folder&&row&&SameElement(folder,target.folder)&&SameElement(row,target.row)&&
             ProjectExpanded(folder)==true&&Name(row)==target.conversationName,
             L"Structural Latest: project or first conversation changed; stopped.");
-        auto matches=NamedSidebarRows(target.conversationName);
-        Check(matches.size()==1&&SameElement(matches.front(),row),L"Structural Latest: conversation title ambiguous in exposed sidebar; stopped.");
+        // The exact, globally unique project anchors the search. A Recents
+        // alias or same-titled chat in another project is not a second row
+        // within this isolated project container. All exposed distinct rows
+        // within the container (including offscreen) still count.
+        std::vector<Element> scopedRows;
+        auto first=FirstProjectConversation(folder,&scopedRows);
+        Check(SameElement(first,row),L"Structural Latest: first conversation changed during scoped verification; stopped.");
+        std::vector<std::wstring> scopedTitles;scopedTitles.reserve(scopedRows.size());
+        bool matchedRow=false;
+        for(auto& e:scopedRows){
+            auto title=Name(e);
+            if(DiagnosticTitleMatch(title,target.conversationName)&&SameElement(e,row))matchedRow=true;
+            scopedTitles.push_back(std::move(title));
+        }
+        const auto matches=CountScopedConversationTitleMatches(scopedTitles,target.conversationName);
+        log.line(L"Structural Latest: isolated project conversation rows="+std::to_wstring(scopedRows.size())+
+            L"; distinct matching title rows="+std::to_wstring(matches)+L"; first row identity matched="+std::to_wstring(matchedRow));
+        Check(matches==1&&matchedRow,L"Structural Latest: conversation title missing or ambiguous within verified project; stopped.");
         // If canonical evidence appears, do not silently downgrade it to a
         // title. Resolve the job again using the canonical route next time.
         Check(!Url(folder)&&!Url(row),L"Structural Latest: canonical navigation evidence appeared; stopped without downgrade.");

@@ -32,6 +32,10 @@ int main(){
     assert(DiagnosticTitleMatch(L"  Example  Project\n",L"example project"));
     assert(!DiagnosticTitleMatch(L"Example Project other",L"Example Project"));
     assert(!DiagnosticTitleMatch(L"",L" "));
+    assert(CountScopedConversationTitleMatches({L"Latest chat",L"Earlier chat"},L"Latest chat")==1);
+    assert(CountScopedConversationTitleMatches({L"Latest chat",L" latest  CHAT "},L"Latest chat")==2);
+    assert(CountScopedConversationTitleMatches({L"Latest chat",L"Latest chat"},L"Latest chat")==2);
+    assert(CountScopedConversationTitleMatches({L"Earlier chat"},L"Latest chat")==0);
     assert(CompareDocumentTitle(L"Example chat",L"Example chat")==DocumentTitleRelation::Exact);
     assert(CompareDocumentTitle(L" Example  Chat ",L"example chat")==DocumentTitleRelation::Normalized);
     assert(CompareDocumentTitle(L"Example chat - ChatGPT",L"Example chat")==DocumentTitleRelation::AppSuffix);

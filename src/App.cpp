@@ -277,7 +277,7 @@ protected:
         tabInfo.m_bDocumentMenu=TRUE;
         EnableMDITabbedGroups(TRUE,tabInfo);
         Status(L"Ready — open a project to begin");
-        UiTrace("Scheduler V0.1.20 startup");
+        UiTrace("Scheduler V0.1.21 startup");
         if(!SetTimer(kSchedulerTimer,500,nullptr))return -1;return 0;
     }
     afx_msg void OnTimer(UINT_PTR id){
@@ -679,7 +679,7 @@ void SchedulerApp::DeleteProject(uint64_t id){
     }
     Refresh();
 }
-void SchedulerApp::About(){Message(L"ChatGPT Scheduler 0.1.20\nNative C++20 / MFC MDI.\nIsolated Edge/Chrome and experimental ChatGPT Windows app UI Automation.\nNo credentials stored by the scheduler.");}
+void SchedulerApp::About(){Message(L"ChatGPT Scheduler 0.1.21\nNative C++20 / MFC MDI.\nIsolated Edge/Chrome and experimental ChatGPT Windows app UI Automation.\nNo credentials stored by the scheduler.");}
 void SchedulerApp::InspectApp(){AppDiagnostic(false,false);}
 void SchedulerApp::InspectAppDelayed(){
     if(AfxMessageBox(L"After clicking OK, switch to ChatGPT and open the conversation options menu, model slider or model list within five seconds. Leave it open while the read-only inspection runs. Do not select a menu command.",MB_OKCANCEL|MB_ICONINFORMATION)==IDOK)AppDiagnostic(false,false,true);

@@ -148,6 +148,11 @@ inline bool DiagnosticTitleMatch(std::wstring_view first,std::wstring_view secon
     auto a=NormalizeDiagnosticTitle(first),b=NormalizeDiagnosticTitle(second);
     return !a.empty()&&a==b;
 }
+// Caller must supply the distinct rows of the verified project scope only.
+// Equal titles on distinct controls remain ambiguous, including case/space variants.
+inline size_t CountScopedConversationTitleMatches(const std::vector<std::wstring>& titles,std::wstring_view name){
+    return static_cast<size_t>(std::count_if(titles.begin(),titles.end(),[&](const auto& title){return DiagnosticTitleMatch(title,name);}));
+}
 // Diagnostic evidence only: no partial-title match can authorise a task.
 // A recognised application suffix is reported separately from equality.
 enum class DocumentTitleRelation { Unavailable, Exact, Normalized, AppSuffix, Different };
