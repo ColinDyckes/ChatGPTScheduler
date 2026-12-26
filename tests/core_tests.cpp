@@ -57,5 +57,12 @@ int main(){
     assert(!HasClassToken(L"notProseMirror ProseMirrorExtra", L"ProseMirror"));
     assert(!HasClassToken(L"", L"ProseMirror"));
     assert(!HasClassToken(L"ProseMirror", L""));
+    assert(DiscreteEffortPositions(0,4,1,1).size()==5);
+    assert(DiscreteEffortPositions(1,3,1,2).size()==3);
+    assert(DiscreteEffortPositions(0,1,0.25,0.5).size()==5);
+    assert(DiscreteEffortPositions(0,100,1,1).empty());
+    assert(DiscreteEffortPositions(0,4,0,1).empty());
+    assert(DiscreteEffortPositions(0,4,1,1.5).empty());
+    assert(DiscreteEffortPositions(0,4,3,0).empty());
     std::cout<<"core URL and recovery tests passed\n";
 }

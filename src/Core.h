@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <vector>
 #include <algorithm>
+#include <cmath>
 
 namespace scheduler {
 enum class Browser : int { Edge, Chrome, DesktopApp };
@@ -36,6 +37,17 @@ struct ChatUrl {
 };
 
 // CSS class names are whitespace-delimited, not substring matches.
+// Only enumerate small discrete ranges with a verified current grid point.
+inline std::vector<double> DiscreteEffortPositions(double lo,double hi,double step,double current){
+    if(!std::isfinite(lo)||!std::isfinite(hi)||!std::isfinite(step)||!std::isfinite(current)||step<=0||hi<lo)return {};
+    double count=(hi-lo)/step,position=(current-lo)/step;
+    if(!std::isfinite(count)||!std::isfinite(position)||count>12||position<0||position>count||
+       std::abs(count-std::round(count))>1e-6||std::abs(position-std::round(position))>1e-6)return {};
+    std::vector<double> points;
+    for(int i=0;i<=static_cast<int>(std::round(count));++i)points.push_back(i==static_cast<int>(std::round(count))?hi:lo+i*step);
+    return points;
+}
+
 inline bool HasClassToken(std::wstring_view classes, std::wstring_view token) {
     constexpr std::wstring_view ws=L" \t\r\n\f";
     if (token.empty() || token.find_first_of(ws)!=token.npos) return false;
@@ -130,7 +142,7 @@ inline bool SafeDiagnosticLabel(std::wstring_view name) {
         L"Send",L"Send message",L"Send prompt",L"ChatGPT",L"Codex",L"Show more",L"New project",L"New chat",
         L"Close sidebar",L"Open sidebar",L"Expand sidebar",L"Minimize",L"Maximize",L"Close",L"Auto",L"Instant",
         L"Thinking",L"Pro",L"Fast",L"Standard",L"Extended",L"Low",L"Medium",L"High",L"Extra High",L"Light",L"Lite",
-        L"Sol",L"Luna",L"Astra",L"Terra",L"Select model",L"Default",L"Older models",L"Configure",L"More models",L"Reasoning",L"Select reasoning effort",L"Chat",L"Work"};
+        L"Sol",L"Luna",L"Astra",L"Terra",L"Max",L"Maximum",L"Select model",L"Default",L"Older models",L"Configure",L"More models",L"Reasoning",L"Select reasoning effort",L"Chat",L"Work"};
     for(auto s:labels)if(name==s)return true;
     if(name.empty()||name.size()>64)return false;
     // Model labels may combine a numeric GPT version, named family and effort.
@@ -142,7 +154,7 @@ inline bool SafeDiagnosticLabel(std::wstring_view name) {
         if(numeric)version=true;
         else if(token==L"Sol"||token==L"Luna"||token==L"Astra"||token==L"Terra")family=true;
         else if(token==L"GPT")gpt=true;
-        else if(token!=L"GPT"&&token!=L"Instant"&&token!=L"Thinking"&&token!=L"Pro"&&token!=L"Work"&&token!=L"Light"&&token!=L"Lite"&&token!=L"Low"&&token!=L"Medium"&&token!=L"High"&&token!=L"Extra"&&token!=L"Fast"&&token!=L"Standard"&&token!=L"Extended")return false;
+        else if(token!=L"GPT"&&token!=L"Instant"&&token!=L"Thinking"&&token!=L"Pro"&&token!=L"Work"&&token!=L"Light"&&token!=L"Lite"&&token!=L"Low"&&token!=L"Medium"&&token!=L"High"&&token!=L"Extra"&&token!=L"Fast"&&token!=L"Standard"&&token!=L"Extended"&&token!=L"Max"&&token!=L"Maximum")return false;
         if(at==name.npos)break;
         name.remove_prefix(at+1);
     }

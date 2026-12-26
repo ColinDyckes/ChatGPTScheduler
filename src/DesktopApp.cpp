@@ -314,7 +314,7 @@ struct Desktop {
         }catch(const Failure& f){log.line(f.message);return -1;}
     }
     void DiscoverRenderer(){
-        log.line(L"V0.1.7 renderer probe (read-only accessibility requests).");
+        log.line(L"V0.1.8 renderer probe (read-only accessibility requests).");
         EnumChildWindows(window,EnumAppChild,reinterpret_cast<LPARAM>(&children));
         log.line(L"Child HWNDs: "+std::to_wstring(children.size())+(children.size()>=128?L" (capped)":L""));
         for(auto& c:children){
@@ -366,7 +366,7 @@ struct Desktop {
         if(outerDocs==0&&renderersWithDocs!=1)log.line(L"No unique UIA document found; scheduled route will stop safely.");
     }
     void Dump(bool raw=false,bool menuDetails=false){
-        log.line(L"V0.1.7 privacy-filtered diagnostic; unknown labels, addresses and transcript text omitted.");
+        log.line(L"V0.1.8 privacy-filtered diagnostic; unknown labels, addresses and transcript text omitted.");
         auto controls=Scan(root,false,raw);
         bool document=Type(root)==UIA_DocumentControlTypeId;
         for(auto& e:controls)document|=Type(e)==UIA_DocumentControlTypeId;
@@ -601,6 +601,228 @@ struct Desktop {
             (count==1&&matched?(wantEnabled?L" (enabled)":L" (disabled)"):L" (state not verified)"));
         return count==1&&matched;
     }
+    // Explicit diagnostic only; never call any Send or prompt mutation.
+    struct ModelOption {
+        std::wstring name;
+        bool older=false,selected=false,enabled=false;
+        Element element;
+    };
+    struct EffortRange {
+        Element element;
+        double lo=0,hi=0,step=0,current=0;
+        std::vector<double> positions;
+    };
+    bool Foreground(){
+        auto fg=GetForegroundWindow();
+        return fg&&(fg==window||GetAncestor(fg,GA_ROOTOWNER)==window);
+    }
+    void ModelGuard(const Element& editor){
+        Check(Foreground(),L"ChatGPT lost foreground; stop model discovery and inspect settings manually.");
+        auto found=DiagnosticComposerOnce(editor,false);
+        Check(found&&SameElement(editor,found),L"Original conversation editor cannot be verified; stopped.");
+    }
+    Element NamedModelMenu(const wchar_t* name=L"Select ChatGPT model"){
+        return Unique(Scan(root),[&](auto& e){return Type(e)==UIA_MenuControlTypeId&&Name(e)==name;});
+    }
+    std::optional<bool> PickerExpanded(){
+        auto p=Pattern<IUIAutomationExpandCollapsePattern>(ModelPicker(),UIA_ExpandCollapsePatternId);
+        ExpandCollapseState state{};
+        if(p&&SUCCEEDED(p->get_CurrentExpandCollapseState(&state))){
+            if(state==ExpandCollapseState_Expanded)return true;
+            if(state==ExpandCollapseState_Collapsed)return false;
+        }
+        return {};
+    }
+    void TogglePicker(const Element& editor,bool expanded){
+        auto state=PickerExpanded();Check(state.has_value(),L"Model picker state unavailable.");
+        if(*state==expanded)return;
+        ModelGuard(editor);
+        auto picker=ModelPicker();
+        auto p=Pattern<IUIAutomationExpandCollapsePattern>(picker,UIA_ExpandCollapsePatternId);
+        Check(p&&SUCCEEDED(expanded?p->Expand():p->Collapse()),L"Model picker Expand/Collapse failed.");
+        std::this_thread::sleep_for(400ms);
+        state=PickerExpanded();Check(state&&*state==expanded,L"Model picker did not reach requested state.");
+    }
+    Element FreshEffortMenu(const Element& editor){
+        auto expanded=PickerExpanded();Check(expanded.has_value(),L"Model picker state unavailable.");
+        if(*expanded){
+            auto menu=NamedModelMenu();
+            auto children=Scan(menu);
+            if(std::any_of(children.begin(),children.end(),[](auto& e){return Visible(e)&&Enabled(e)&&Type(e)==UIA_MenuItemControlTypeId&&Name(e)==L"Select model";}))return menu;
+            TogglePicker(editor,false);
+        }
+        TogglePicker(editor,true);
+        return NamedModelMenu();
+    }
+    static bool TopModelName(const std::wstring& name){
+        return name==L"Default"||name==L"GPT-6.3 Astra"||name==L"GPT-6.2 Sol"||name==L"GPT-6.1 Terra"||name==L"GPT-6 Luna";
+    }
+    std::vector<ModelOption> ReadModelOptions(const Element& menu,bool older,bool report=false){
+        std::vector<ModelOption> result;
+        for(auto& e:Scan(menu))if(Visible(e)&&Type(e)==UIA_RadioButtonControlTypeId){
+            auto name=Name(e);
+            if(older&&TopModelName(name))continue;
+            auto p=Pattern<IUIAutomationSelectionItemPattern>(e,UIA_SelectionItemPatternId);
+            BOOL selected=FALSE;
+            Check(p&&SUCCEEDED(p->get_CurrentIsSelected(&selected)),L"Model radio selection state unavailable.");
+            // Names are read only from radio buttons scoped to the exact model menu.
+            Check(!name.empty()&&name.size()<=100&&name.find_first_of(L"\r\n\t")==name.npos,L"Unexpected model radio label.");
+            Check(std::none_of(result.begin(),result.end(),[&](auto& x){return x.name==name;}),L"Duplicate model radio label.");
+            bool enabled=Enabled(e)&&static_cast<bool>(Pattern<IUIAutomationInvokePattern>(e,UIA_InvokePatternId));
+            result.push_back({name,older,selected!=FALSE,enabled,e});
+            if(report)log.line(L"Model option: "+name+(selected?L" selected":L" not-selected")+(enabled?L" invokable":L" unavailable"));
+        }
+        Check(result.size()<=24,L"Unexpectedly large model list.");
+        return result;
+    }
+    Element OpenTopModelList(const Element& editor){
+        auto state=PickerExpanded();Check(state.has_value(),L"Cannot read model picker expansion.");
+        if(*state){
+            auto menu=NamedModelMenu();
+            auto rows=ReadModelOptions(menu,false);
+            if(std::any_of(rows.begin(),rows.end(),[](auto& x){return x.name==L"Default";})){
+                bool olderExpanded=false;
+                for(auto& e:Scan(menu))if(Visible(e)&&Type(e)==UIA_MenuItemControlTypeId&&Name(e)==L"Older models"){
+                    auto p=Pattern<IUIAutomationExpandCollapsePattern>(e,UIA_ExpandCollapsePatternId);ExpandCollapseState state{};
+                    olderExpanded=p&&SUCCEEDED(p->get_CurrentExpandCollapseState(&state))&&state==ExpandCollapseState_Expanded;
+                }
+                if(!olderExpanded)return menu;
+            }
+        }
+        auto menu=FreshEffortMenu(editor);
+        auto chevron=Unique(Scan(menu),[](auto& e){return Type(e)==UIA_MenuItemControlTypeId&&Name(e)==L"Select model";});
+        ModelGuard(editor);Invoke(chevron);std::this_thread::sleep_for(400ms);
+        menu=NamedModelMenu();
+        auto rows=ReadModelOptions(menu,false);
+        Check(std::any_of(rows.begin(),rows.end(),[](auto& x){return x.name==L"Default";}),L"Chevron model list not verified.");
+        return menu;
+    }
+    Element OpenOlderModelList(const Element& editor){
+        auto menu=OpenTopModelList(editor);
+        auto older=Unique(Scan(menu),[](auto& e){return Type(e)==UIA_MenuItemControlTypeId&&Name(e)==L"Older models";});
+        auto p=Pattern<IUIAutomationExpandCollapsePattern>(older,UIA_ExpandCollapsePatternId);
+        ExpandCollapseState state{};
+        Check(p&&SUCCEEDED(p->get_CurrentExpandCollapseState(&state)),L"Older models expansion state unavailable.");
+        if(state==ExpandCollapseState_Collapsed){
+            ModelGuard(editor);Check(SUCCEEDED(p->Expand()),L"Older models expansion failed.");std::this_thread::sleep_for(400ms);
+        }else Check(state==ExpandCollapseState_Expanded,L"Older models cannot be expanded.");
+        // Accept a named child menu, or older radio items remaining in the verified outer model menu.
+        Element submenu;
+        for(auto& e:Scan(root))if(Visible(e)&&Enabled(e)&&Type(e)==UIA_MenuControlTypeId&&Name(e)==L"Older models"){
+            Check(!submenu,L"Multiple older model menus.");submenu=e;
+        }
+        return submenu?submenu:NamedModelMenu();
+    }
+    Element OpenModelList(const Element& editor,bool older){
+        return older?OpenOlderModelList(editor):OpenTopModelList(editor);
+    }
+    void SelectDiagnosticModel(const Element& editor,const ModelOption& wanted){
+        auto rows=ReadModelOptions(OpenModelList(editor,wanted.older),wanted.older);
+        auto i=std::find_if(rows.begin(),rows.end(),[&](auto& x){return x.name==wanted.name;});
+        Check(i!=rows.end()&&i->enabled,L"Requested diagnostic model is no longer available.");
+        if(!i->selected){
+            ModelGuard(editor);Invoke(i->element);std::this_thread::sleep_for(500ms);
+        }
+        rows=ReadModelOptions(OpenModelList(editor,wanted.older),wanted.older);
+        Check(std::count_if(rows.begin(),rows.end(),[](auto& x){return x.selected;})==1&&
+            std::any_of(rows.begin(),rows.end(),[&](auto& x){return x.selected&&x.name==wanted.name;}),L"Model selection not verified.");
+        log.line(L"Verified selected model: "+wanted.name);
+    }
+    std::wstring PickerLabels(){
+        std::wstring labels;bool modelSeen=false,effortSeen=false;
+        for(auto& e:Scan(ModelPicker()))if(Visible(e)&&Type(e)==UIA_TextControlTypeId){
+            auto n=Name(e);if(!SafeDiagnosticLabel(n))continue;
+            if(!labels.empty())labels+=L" / ";labels+=n;
+            modelSeen|=n.find(L"Sol")!=n.npos||n.find(L"Astra")!=n.npos||n.find(L"Terra")!=n.npos||n.find(L"Luna")!=n.npos||n.starts_with(L"GPT-");
+            for(auto effort:{L"Instant",L"Low",L"Light",L"Lite",L"Medium",L"High",L"Extra High",L"Max",L"Maximum",L"Standard",L"Extended",L"Thinking",L"Pro",L"Fast",L"Auto"})
+                effortSeen|=n==effort||n.ends_with(std::wstring(L" ")+effort);
+        }
+        log.line(L"Picker descendant labels: "+(labels.empty()?L"(not exposed)":labels));
+        return modelSeen&&effortSeen?labels:L"";
+    }
+    std::optional<EffortRange> ReadEffortRange(const Element& menu){
+        std::optional<EffortRange> result;
+        for(auto& e:Scan(menu))if(Visible(e)){
+            auto t=Type(e);
+            if(t==UIA_MenuItemControlTypeId){
+                auto n=Name(e); // Only menu items under the exact model popup.
+                if(n.size()<=100&&n.find_first_of(L"\r\n\t")==n.npos)log.line(L"Model popup menu item: "+n);
+            }
+            auto p=Pattern<IUIAutomationRangeValuePattern>(e,UIA_RangeValuePatternId);
+            if(!p||!Enabled(e))continue;
+            auto n=Name(e);
+            if(t!=UIA_SliderControlTypeId&&n!=L"Reasoning effort"&&n!=L"Select reasoning effort"&&n!=L"Reasoning"){
+                log.line(L"Range exposed on unverified control; read-only.");continue;
+            }
+            EffortRange r;r.element=e;BOOL ro=TRUE;
+            if(FAILED(p->get_CurrentIsReadOnly(&ro))||ro||FAILED(p->get_CurrentMinimum(&r.lo))||
+                FAILED(p->get_CurrentMaximum(&r.hi))||FAILED(p->get_CurrentSmallChange(&r.step))||
+                FAILED(p->get_CurrentValue(&r.current)))continue;
+            r.positions=DiscreteEffortPositions(r.lo,r.hi,r.step,r.current);
+            log.line(L"Model popup range min="+std::to_wstring(r.lo)+L" max="+std::to_wstring(r.hi)+
+                L" step="+std::to_wstring(r.step)+L" current="+std::to_wstring(r.current));
+            if(r.positions.empty())continue;
+            Check(!result,L"Multiple writable discrete effort ranges; no slider mutation.");
+            result=std::move(r);
+        }
+        if(!result)log.line(L"No unique writable discrete effort range exposed; effort enumeration unavailable.");
+        return result;
+    }
+    void SetDiagnosticEffort(const Element& editor,const EffortRange& original,double value){
+        auto current=ReadEffortRange(NamedModelMenu());
+        Check(current&&SameElement(current->element,original.element)&&current->lo==original.lo&&
+            current->hi==original.hi&&current->step==original.step,L"Effort range identity or bounds changed.");
+        Check(std::find(original.positions.begin(),original.positions.end(),value)!=original.positions.end()||
+            value==original.current,L"Requested effort is outside verified positions.");
+        auto p=Pattern<IUIAutomationRangeValuePattern>(current->element,UIA_RangeValuePatternId);
+        if(std::abs(current->current-value)>1e-6){
+            ModelGuard(editor);Check(p&&SUCCEEDED(p->SetValue(value)),L"Effort SetValue failed.");std::this_thread::sleep_for(300ms);
+        }
+        double readback=0;
+        Check(p&&SUCCEEDED(p->get_CurrentValue(&readback))&&std::abs(readback-value)<=1e-6,L"Effort numeric readback not verified.");
+        log.line(L"Verified effort range position: "+std::to_wstring(value));
+        PickerLabels();
+    }
+    void DiscoverModels(){
+        log.line(L"*** Model discovery. No prompt insertion or Send.");
+        Check(Foreground(),L"Bring ChatGPT to the foreground within five seconds.");
+        auto editor=WaitDiagnosticComposer({},L"model discovery");
+        auto originalLabels=PickerLabels();
+        auto startRange=ReadEffortRange(FreshEffortMenu(editor));
+        auto top=ReadModelOptions(OpenTopModelList(editor),false,true);
+        std::vector<ModelOption> older;bool olderComplete=true;
+        try{older=ReadModelOptions(OpenOlderModelList(editor),true,true);if(older.empty()){olderComplete=false;log.line(L"No older model radio options exposed.");}}
+        catch(const Failure& f){olderComplete=false;log.line(f.message);log.line(L"Older model enumeration incomplete.");}
+        std::vector<ModelOption> models=top;
+        models.insert(models.end(),older.begin(),older.end());
+        Check(std::count_if(models.begin(),models.end(),[](auto& x){return x.selected;})==1,L"Original model selection not uniquely known; no model changes.");
+        ModelOption original=*std::find_if(models.begin(),models.end(),[](auto& x){return x.selected;});
+        Check(original.enabled,L"Original model cannot be restored via Invoke; no model changes.");
+        log.line(L"Original model: "+original.name);
+        bool complete=olderComplete,restored=false;
+        try{
+            for(auto& model:models){
+                if(!model.enabled){complete=false;continue;}
+                log.line(L"*** Discovering "+model.name);
+                SelectDiagnosticModel(editor,model);
+                auto range=ReadEffortRange(FreshEffortMenu(editor));PickerLabels();
+                if(!range){complete=false;continue;}
+                for(double v:range->positions)SetDiagnosticEffort(editor,*range,v);
+                SetDiagnosticEffort(editor,*range,range->current);
+            }
+        }catch(const Failure& f){complete=false;log.line(f.message);log.line(L"Model/effort sweep stopped; attempting original selection restoration.");}
+        try{
+            SelectDiagnosticModel(editor,original);
+            auto endRange=ReadEffortRange(FreshEffortMenu(editor));
+            if(startRange&&endRange&&startRange->lo==endRange->lo&&startRange->hi==endRange->hi&&startRange->step==endRange->step)
+                SetDiagnosticEffort(editor,*endRange,startRange->current);
+            auto endLabels=PickerLabels();
+            restored=!originalLabels.empty()&&originalLabels==endLabels;
+            log.line(restored?L"Original selected model and picker labels restored.":L"Original model selection checked; original effort not fully verified.");
+        }catch(const Failure& f){log.line(f.message);log.line(L"Restoration incomplete; inspect ChatGPT settings manually.");}
+        log.line(L"No Send attempted.");
+        Check(complete&&restored,L"Discovery incomplete or restoration not fully verified; inspect log and settings manually.");
+    }
     void TestComposer(){
         try{TestComposerCore();}catch(const Failure& f){
             log.line(f.message);log.line(L"*** Composer failure: fresh privacy-filtered control tree (read-only).");
@@ -645,24 +867,25 @@ struct Desktop {
 
 };
 }
-bool InspectDesktopApp(std::wstring& message,bool menus,bool composer,bool delayed){
+bool InspectDesktopApp(std::wstring& message,bool menus,bool composer,bool delayed,bool models){
     try{
         Apartment a;Check(SUCCEEDED(a.hr),L"COM initialization failed.");
-        Log log(delayed?L"DesktopAppForegroundDiagnostic.txt":composer?L"DesktopAppComposerDiagnostic.txt":menus?L"DesktopAppMenuDiagnostic.txt":L"DesktopAppDiagnostic.txt");Check(log.out.good(),L"Cannot open diagnostic file.");
+        Log log(models?L"DesktopAppModelDiscovery.txt":delayed?L"DesktopAppForegroundDiagnostic.txt":composer?L"DesktopAppComposerDiagnostic.txt":menus?L"DesktopAppMenuDiagnostic.txt":L"DesktopAppDiagnostic.txt");Check(log.out.good(),L"Cannot open diagnostic file.");
         bool ok=true;try{
-            if(delayed){
-                Check(!menus&&!composer,L"Delayed capture must be read-only.");
+            if(delayed||models){
+                Check(!menus&&!composer&&!(delayed&&models),L"Conflicting diagnostic modes.");
                 log.line(L"Waiting five seconds for foreground model inspection.");std::this_thread::sleep_for(5s);
             }
             Desktop d(log);
-            if(delayed){
+            if(models){d.DiscoverModels();}
+            else if(delayed){
                 auto fg=GetForegroundWindow();
                 bool foreground=fg&&(fg==d.window||GetAncestor(fg,GA_ROOTOWNER)==d.window);
                 log.line(foreground?L"ChatGPT is foreground at capture.":L"ChatGPT is not foreground at capture; menu may be closed.");
                 log.line(L"*** Foreground control view (read-only).");d.Dump(false,true);
                 log.line(L"*** Foreground raw view (read-only).");d.Dump(true,true);
             }else{d.Dump();if(menus)d.InspectMenus();if(composer)d.TestComposer();}
-            message=delayed?L"Foreground inspection complete; no controls changed.\n":composer?L"Composer test completed; empty draft restored, nothing sent.\n":menus?L"Menu inspection completed; dismiss open menus manually.\n":L"Read-only UIA inspection completed.\n"; }
+            message=models?L"Model discovery completed; original settings restored, nothing sent.\n":delayed?L"Foreground inspection complete; no controls changed.\n":composer?L"Composer test completed; empty draft restored, nothing sent.\n":menus?L"Menu inspection completed; dismiss open menus manually.\n":L"Read-only UIA inspection completed.\n"; }
         catch(const Failure& f){ok=false;log.line(f.message);message=f.message;message+=L"\n";}
         message+=log.path.wstring();return ok;
     }catch(...){message=L"Could not produce UI Automation diagnostic.";return false;}
