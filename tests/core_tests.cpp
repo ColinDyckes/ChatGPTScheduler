@@ -24,6 +24,8 @@ int main(){
     assert(std::wstring_view(UrlKind(c->canonical))==L"scoped-conversation");
     assert(std::wstring_view(UrlKind(L"app://private/path"))==L"app-url");
     assert(SafeDiagnosticLabel(L"Select ChatGPT model"));assert(SafeDiagnosticLabel(L"GPT-6.2 Sol Medium"));
+    assert(SafeDiagnosticLabel(L"Power"));
+    assert(!SafeDiagnosticLabel(L"Private Power project"));
     assert(SafeDiagnosticLabel(L"Select model"));assert(SafeDiagnosticLabel(L"Default"));
     assert(SafeDiagnosticLabel(L"Older models"));assert(SafeDiagnosticLabel(L"GPT-6.1 Terra"));
     assert(SafeDiagnosticLabel(L"6.2 Sol Medium"));assert(SafeDiagnosticLabel(L"6.3 Astra Light"));

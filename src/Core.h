@@ -142,7 +142,7 @@ inline bool SafeDiagnosticLabel(std::wstring_view name) {
         L"Send",L"Send message",L"Send prompt",L"ChatGPT",L"Codex",L"Show more",L"New project",L"New chat",
         L"Close sidebar",L"Open sidebar",L"Expand sidebar",L"Minimize",L"Maximize",L"Close",L"Auto",L"Instant",
         L"Thinking",L"Pro",L"Fast",L"Standard",L"Extended",L"Low",L"Medium",L"High",L"Extra High",L"Light",L"Lite",
-        L"Sol",L"Luna",L"Astra",L"Terra",L"Max",L"Maximum",L"Select model",L"Default",L"Older models",L"Configure",L"More models",L"Reasoning",L"Select reasoning effort",L"Chat",L"Work"};
+        L"Sol",L"Luna",L"Astra",L"Terra",L"Max",L"Maximum",L"Select model",L"Default",L"Older models",L"Power",L"Configure",L"More models",L"Reasoning",L"Select reasoning effort",L"Chat",L"Work"};
     for(auto s:labels)if(name==s)return true;
     if(name.empty()||name.size()>64)return false;
     // Model labels may combine a numeric GPT version, named family and effort.

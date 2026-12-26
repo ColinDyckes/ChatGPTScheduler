@@ -314,7 +314,7 @@ struct Desktop {
         }catch(const Failure& f){log.line(f.message);return -1;}
     }
     void DiscoverRenderer(){
-        log.line(L"V0.1.8 renderer probe (read-only accessibility requests).");
+        log.line(L"V0.1.9 renderer probe (read-only accessibility requests).");
         EnumChildWindows(window,EnumAppChild,reinterpret_cast<LPARAM>(&children));
         log.line(L"Child HWNDs: "+std::to_wstring(children.size())+(children.size()>=128?L" (capped)":L""));
         for(auto& c:children){
@@ -366,7 +366,7 @@ struct Desktop {
         if(outerDocs==0&&renderersWithDocs!=1)log.line(L"No unique UIA document found; scheduled route will stop safely.");
     }
     void Dump(bool raw=false,bool menuDetails=false){
-        log.line(L"V0.1.8 privacy-filtered diagnostic; unknown labels, addresses and transcript text omitted.");
+        log.line(L"V0.1.9 privacy-filtered diagnostic; unknown labels, addresses and transcript text omitted.");
         auto controls=Scan(root,false,raw);
         bool document=Type(root)==UIA_DocumentControlTypeId;
         for(auto& e:controls)document|=Type(e)==UIA_DocumentControlTypeId;
@@ -638,10 +638,37 @@ struct Desktop {
         if(*state==expanded)return;
         ModelGuard(editor);
         auto picker=ModelPicker();
-        auto p=Pattern<IUIAutomationExpandCollapsePattern>(picker,UIA_ExpandCollapsePatternId);
-        Check(p&&SUCCEEDED(expanded?p->Expand():p->Collapse()),L"Model picker Expand/Collapse failed.");
-        std::this_thread::sleep_for(400ms);
-        state=PickerExpanded();Check(state&&*state==expanded,L"Model picker did not reach requested state.");
+        // Chromium accepted Collapse in V0.1.8 without updating the popup.
+        // Prefer the exact picker button's directional/default action instead.
+        auto legacy=Pattern<IUIAutomationLegacyIAccessiblePattern>(picker,UIA_LegacyIAccessiblePatternId);
+        auto action=DefaultAction(picker);
+        bool toggle=_wcsicmp(action.c_str(),L"click")==0||_wcsicmp(action.c_str(),L"press")==0||
+            _wcsicmp(action.c_str(),L"toggle")==0||
+            (expanded&&(_wcsicmp(action.c_str(),L"expand")==0||_wcsicmp(action.c_str(),L"open")==0))||
+            (!expanded&&_wcsicmp(action.c_str(),L"collapse")==0);
+        HRESULT hr=E_FAIL;
+        if(legacy&&toggle){
+            log.line(std::wstring(L"Picker default action requested: ")+(expanded?L"open":L"close"));
+            hr=legacy->DoDefaultAction();
+        }else if(auto invoke=Pattern<IUIAutomationInvokePattern>(picker,UIA_InvokePatternId)){
+            log.line(std::wstring(L"Picker Invoke requested: ")+(expanded?L"open":L"close"));
+            hr=invoke->Invoke();
+        }else{
+            auto p=Pattern<IUIAutomationExpandCollapsePattern>(picker,UIA_ExpandCollapsePatternId);
+            Check(static_cast<bool>(p),L"No verified picker navigation action.");
+            log.line(L"Picker ExpandCollapse requested.");
+            hr=expanded?p->Expand():p->Collapse();
+        }
+        log.line(L"Picker action HRESULT="+std::to_wstring(static_cast<long>(hr)));
+        Check(SUCCEEDED(hr),L"Model picker action failed.");
+        // A single UI action, followed solely by bounded read-only state checks.
+        for(int i=0;i<10;++i){
+            std::this_thread::sleep_for(200ms);
+            Check(Foreground(),L"ChatGPT lost foreground while waiting for picker.");
+            try{state=PickerExpanded();}catch(const Failure&){state.reset();}
+            if(state&&*state==expanded){log.line(L"Picker requested state verified.");return;}
+        }
+        throw Failure{L"Model picker did not reach requested state; no repeat toggle."};
     }
     Element FreshEffortMenu(const Element& editor){
         auto expanded=PickerExpanded();Check(expanded.has_value(),L"Model picker state unavailable.");
@@ -740,9 +767,58 @@ struct Desktop {
         log.line(L"Picker descendant labels: "+(labels.empty()?L"(not exposed)":labels));
         return modelSeen&&effortSeen?labels:L"";
     }
+    void InspectPower(const Element& power){
+        log.line(L"*** Power menu item properties (read-only)");
+        log.line(std::wstring(L"Power patterns:")+
+            (Pattern<IUIAutomationInvokePattern>(power,UIA_InvokePatternId)?L" Invoke":L"")+
+            (Pattern<IUIAutomationValuePattern>(power,UIA_ValuePatternId)?L" Value":L"")+
+            (Pattern<IUIAutomationRangeValuePattern>(power,UIA_RangeValuePatternId)?L" RangeValue":L"")+
+            (Pattern<IUIAutomationSelectionItemPattern>(power,UIA_SelectionItemPatternId)?L" SelectionItem":L"")+
+            (Pattern<IUIAutomationTogglePattern>(power,UIA_TogglePatternId)?L" Toggle":L"")+
+            (Pattern<IUIAutomationExpandCollapsePattern>(power,UIA_ExpandCollapsePatternId)?L" ExpandCollapse":L""));
+        auto report=[&](const wchar_t* field,const std::optional<std::wstring>& v){
+            if(!v){log.line(std::wstring(field)+L": unavailable");return;}
+            // This is the unique exact Power menu item, never a transcript/editor.
+            if(v->size()<=120&&v->find_first_of(L"\r\n\t")==v->npos)log.line(std::wstring(field)+L": "+*v);
+            else log.line(std::wstring(field)+L": (redacted or over limit)");
+        };
+        report(L"Power Value",Value(power));report(L"Power Legacy Value",LegacyValue(power));
+        if(auto p=Pattern<IUIAutomationValuePattern>(power,UIA_ValuePatternId)){
+            BOOL ro=TRUE;if(SUCCEEDED(p->get_CurrentIsReadOnly(&ro)))log.line(ro?L"Power Value read-only":L"Power Value writable");
+        }
+        auto legacy=Pattern<IUIAutomationLegacyIAccessiblePattern>(power,UIA_LegacyIAccessiblePatternId);
+        if(legacy){
+            DWORD role=0,state=0;
+            if(SUCCEEDED(legacy->get_CurrentRole(&role)))log.line(L"Power Legacy role="+std::to_wstring(role));
+            if(SUCCEEDED(legacy->get_CurrentState(&state)))log.line(L"Power Legacy state="+std::to_wstring(state));
+            BSTR b=nullptr;
+            if(SUCCEEDED(legacy->get_CurrentDefaultAction(&b)))report(L"Power Legacy default action",Str(b));else SysFreeString(b);
+            b=nullptr;if(SUCCEEDED(legacy->get_CurrentDescription(&b)))report(L"Power Legacy description",Str(b));else SysFreeString(b);
+            b=nullptr;if(SUCCEEDED(legacy->get_CurrentKeyboardShortcut(&b)))report(L"Power Legacy shortcut",Str(b));else SysFreeString(b);
+            ComPtr<IAccessible> a;HRESULT hr=legacy->GetIAccessible(a.GetAddressOf());
+            log.line(L"Power GetIAccessible HRESULT="+std::to_wstring(static_cast<long>(hr)));
+            if(SUCCEEDED(hr)&&a)log.line(HasIA2(a)?L"Power IAccessible2 available":L"Power IAccessible2 unavailable");
+        }
+        auto raw=Scan(power,false,true);
+        for(auto& e:raw)if(Visible(e)){
+            auto n=Name(e);
+            log.line(L"Power child type="+std::to_wstring(Type(e))+
+                L" name="+(SafeDiagnosticLabel(n)?n:L"(redacted)")+
+                (Pattern<IUIAutomationRangeValuePattern>(e,UIA_RangeValuePatternId)?L" RangeValue":L"")+
+                (Pattern<IUIAutomationInvokePattern>(e,UIA_InvokePatternId)?L" Invoke":L"")+
+                (Pattern<IUIAutomationValuePattern>(e,UIA_ValuePatternId)?L" Value":L""));
+        }
+        log.line(L"Power Invoke deliberately not used: operation semantics unverified.");
+    }
     std::optional<EffortRange> ReadEffortRange(const Element& menu){
         std::optional<EffortRange> result;
-        for(auto& e:Scan(menu))if(Visible(e)){
+        auto elements=Scan(menu,true,true);
+        Element power;
+        for(auto& e:elements)if(Visible(e)&&Enabled(e)&&Type(e)==UIA_MenuItemControlTypeId&&Name(e)==L"Power"){
+            Check(!power,L"Ambiguous Power menu item.");power=e;
+        }
+        if(power)InspectPower(power);
+        for(auto& e:elements)if(Visible(e)){
             auto t=Type(e);
             if(t==UIA_MenuItemControlTypeId){
                 auto n=Name(e); // Only menu items under the exact model popup.
@@ -751,7 +827,7 @@ struct Desktop {
             auto p=Pattern<IUIAutomationRangeValuePattern>(e,UIA_RangeValuePatternId);
             if(!p||!Enabled(e))continue;
             auto n=Name(e);
-            if(t!=UIA_SliderControlTypeId&&n!=L"Reasoning effort"&&n!=L"Select reasoning effort"&&n!=L"Reasoning"){
+            if(t!=UIA_SliderControlTypeId&&n!=L"Reasoning effort"&&n!=L"Select reasoning effort"&&n!=L"Reasoning"&&!(power&&SameElement(power,e))){
                 log.line(L"Range exposed on unverified control; read-only.");continue;
             }
             EffortRange r;r.element=e;BOOL ro=TRUE;
@@ -804,6 +880,10 @@ struct Desktop {
             for(auto& model:models){
                 if(!model.enabled){complete=false;continue;}
                 log.line(L"*** Discovering "+model.name);
+                if(model.name==original.name&&!startRange){
+                    log.line(L"Original model effort already inspected; no writable range exposed.");
+                    complete=false;continue;
+                }
                 SelectDiagnosticModel(editor,model);
                 auto range=ReadEffortRange(FreshEffortMenu(editor));PickerLabels();
                 if(!range){complete=false;continue;}
@@ -813,9 +893,12 @@ struct Desktop {
         }catch(const Failure& f){complete=false;log.line(f.message);log.line(L"Model/effort sweep stopped; attempting original selection restoration.");}
         try{
             SelectDiagnosticModel(editor,original);
-            auto endRange=ReadEffortRange(FreshEffortMenu(editor));
-            if(startRange&&endRange&&startRange->lo==endRange->lo&&startRange->hi==endRange->hi&&startRange->step==endRange->step)
+            if(startRange){
+                auto endRange=ReadEffortRange(FreshEffortMenu(editor));
+                Check(endRange&&startRange->lo==endRange->lo&&startRange->hi==endRange->hi&&startRange->step==endRange->step,
+                    L"Original effort range cannot be restored.");
                 SetDiagnosticEffort(editor,*endRange,startRange->current);
+            }
             auto endLabels=PickerLabels();
             restored=!originalLabels.empty()&&originalLabels==endLabels;
             log.line(restored?L"Original selected model and picker labels restored.":L"Original model selection checked; original effort not fully verified.");
