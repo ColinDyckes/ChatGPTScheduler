@@ -98,22 +98,31 @@ class ProjectPane:public CDockablePane{
 public:
     void Refresh(){
         if(!tree.GetSafeHwnd())return;
+        const auto selectedJob=SelectedJob();
+        std::optional<std::pair<uint64_t,int>> selectedTree;
+        auto oldTree=tree.GetSelectedItem();auto oldIndex=oldTree?tree.GetItemData(oldTree):0;
+        if(oldIndex>0&&oldIndex<=entries.size())selectedTree=entries[oldIndex-1];
+        HTREEITEM restoreTree=nullptr;
         tree.SetRedraw(FALSE);tree.DeleteAllItems();entries.clear();
         for(const auto& p:app.store.projects){
             auto root=tree.InsertItem(Cs(p.name));
             entries.emplace_back(p.id,-1);tree.SetItemData(root,static_cast<DWORD_PTR>(entries.size()));
+            if(selectedTree&&*selectedTree==entries.back())restoreTree=root;
             for(size_t i=0;i<p.tasks.size();++i){
                 auto node=tree.InsertItem(Cs(p.tasks[i].name),root);entries.emplace_back(p.id,static_cast<int>(i));
                 tree.SetItemData(node,static_cast<DWORD_PTR>(entries.size()));
+                if(selectedTree&&*selectedTree==entries.back())restoreTree=node;
             }
             tree.Expand(root,TVE_EXPAND);
         }
+        if(restoreTree)tree.SelectItem(restoreTree);
         tree.SetRedraw(TRUE);tree.Invalidate();
         jobs.SetRedraw(FALSE);jobs.DeleteAllItems();
         for(auto it=app.store.jobs.rbegin();it!=app.store.jobs.rend();++it){
             int row=jobs.InsertItem(jobs.GetItemCount(),Cs(it->name));
             jobs.SetItemText(row,1,StateName(it->state));
             jobs.SetItemData(row,static_cast<DWORD_PTR>(it->id));
+            if(it->id==selectedJob)jobs.SetItemState(row,LVIS_SELECTED|LVIS_FOCUSED,LVIS_SELECTED|LVIS_FOCUSED);
         }
         jobs.SetRedraw(TRUE);jobs.Invalidate();
     }
@@ -143,8 +152,11 @@ protected:
         auto h=tree.GetSelectedItem();auto n=h?tree.GetItemData(h):0;
         if(n>0&&n<=entries.size()){auto [id,task]=entries[n-1];app.OpenProject(id,task);}*r=0;
     }
-    afx_msg void OnJobDblClick(NMHDR*,LRESULT*r){
-        auto id=SelectedJob();for(auto const& j:app.store.jobs)if(j.id==id){
+    afx_msg void OnJobDblClick(NMHDR* hdr,LRESULT*r){
+        *r=0;
+        auto hit=reinterpret_cast<NMITEMACTIVATE*>(hdr);
+        if(!hit||hit->iItem<0||hit->iItem>=jobs.GetItemCount())return;
+        auto id=static_cast<uint64_t>(jobs.GetItemData(hit->iItem));for(auto const& j:app.store.jobs)if(j.id==id){
             CString s;s.Format(L"%s\n%s\nDue: %s\nStarted: %s\nFinished: %s\n\n%s",Cs(j.name).GetString(),StateName(j.state),DateLabel(j.due).GetString(),
                 j.started?DateLabel(j.started).GetString():L"—",j.finished?DateLabel(j.finished).GetString():L"—",Cs(j.message).GetString());
             AfxMessageBox(s);break;
@@ -163,7 +175,18 @@ class MainFrame:public CMDIFrameWndEx{
     DECLARE_DYNCREATE(MainFrame)
     CMFCToolBar toolbar;
     CStatusBar status;
+    static constexpr UINT_PTR kSchedulerTimer=0x53434844;
+    bool paneRefreshPending=false;
+    bool MenuActive(){
+        GUITHREADINFO info{};info.cbSize=sizeof(info);
+        return CMFCPopupMenu::GetActiveMenu()!=nullptr||
+            (GetGUIThreadInfo(GetCurrentThreadId(),&info)&&(info.flags&(GUI_INMENUMODE|GUI_SYSTEMMENUMODE|GUI_POPUPMENUMODE)));
+    }
 public:
+    void RefreshPane(){
+        if(MenuActive()){paneRefreshPending=true;return;}
+        paneRefreshPending=false;pane.Refresh();
+    }
     ProjectPane pane;
     void Status(const std::wstring&s){if(status.GetSafeHwnd())status.SetPaneText(0,Cs(s));}
 protected:
@@ -180,9 +203,16 @@ protected:
         if(!status.Create(this)||!status.SetIndicators(indicators,1))return -1;
         if(!pane.Create(L"Projects",this,CRect(0,0,Px(m_hWnd,250),Px(m_hWnd,600)),TRUE,ID_PROJECTS_PANE,WS_CHILD|WS_VISIBLE|WS_CLIPSIBLINGS|WS_CLIPCHILDREN|CBRS_LEFT))return -1;
         pane.EnableDocking(CBRS_ALIGN_ANY);DockPane(&pane);Status(L"Ready — open a project to begin");
-        SetTimer(1,500,nullptr);return 0;
+        if(!SetTimer(kSchedulerTimer,500,nullptr))return -1;return 0;
     }
-    afx_msg void OnTimer(UINT_PTR id){if(id==1)app.Pump();CMDIFrameWndEx::OnTimer(id);}
+    afx_msg void OnTimer(UINT_PTR id){
+        if(id==kSchedulerTimer){
+            app.Pump();
+            if(paneRefreshPending&&!MenuActive())RefreshPane();
+            return;
+        }
+        CMDIFrameWndEx::OnTimer(id);
+    }
     afx_msg void OnClose(){
         if(app.Busy()){Message(L"A browser operation is in progress. Wait for it to finish before exiting.");return;}
         if(!app.Save())return;
@@ -431,7 +461,7 @@ int SchedulerApp::ExitInstance(){if(mutex)CloseHandle(mutex);return CWinAppEx::E
 bool SchedulerApp::Save(bool notify){
     std::wstring error;if(store.Save(statePath,error))return true;if(notify)Message(error,MB_OK|MB_ICONERROR);return false;
 }
-void SchedulerApp::Refresh(){if(m_pMainWnd)static_cast<MainFrame*>(m_pMainWnd)->pane.Refresh();}
+void SchedulerApp::Refresh(){if(m_pMainWnd)static_cast<MainFrame*>(m_pMainWnd)->RefreshPane();}
 void SchedulerApp::OpenProject(uint64_t id,int index){
     if(!store.Find(id))return;
     auto list=docTemplate->GetFirstDocPosition();
@@ -494,7 +524,7 @@ void SchedulerApp::Cancel(uint64_t id){
         if(!Save(false)){j=old;Message(L"Could not persist cancellation.",MB_OK|MB_ICONERROR);return;}Refresh();return;
     }
 }
-void SchedulerApp::About(){Message(L"ChatGPT Scheduler 0.1.10\nNative C++20 / MFC MDI.\nIsolated Edge/Chrome and experimental ChatGPT Windows app UI Automation.\nNo credentials stored by the scheduler.");}
+void SchedulerApp::About(){Message(L"ChatGPT Scheduler 0.1.11\nNative C++20 / MFC MDI.\nIsolated Edge/Chrome and experimental ChatGPT Windows app UI Automation.\nNo credentials stored by the scheduler.");}
 void SchedulerApp::InspectApp(){AppDiagnostic(false,false);}
 void SchedulerApp::InspectAppDelayed(){
     if(AfxMessageBox(L"After clicking OK, switch to ChatGPT and open the model slider or model list within five seconds. Leave it open while the read-only inspection runs.",MB_OKCANCEL|MB_ICONINFORMATION)==IDOK)AppDiagnostic(false,false,true);
@@ -503,7 +533,7 @@ void SchedulerApp::DiscoverAppModels(){
     if(AfxMessageBox(L"Model discovery temporarily changes the model and, if accessible, reasoning effort in the current ChatGPT conversation. It attempts to restore the original settings, but manual restoration may be needed. No prompt is submitted. Choose OK, switch to ChatGPT and open its slider popup (without the chevron). The test waits up to 30 seconds for that popup. Leave ChatGPT foreground until the test finishes.",MB_OKCANCEL|MB_ICONWARNING)==IDOK)AppDiagnostic(false,false,false,true);
 }
 void SchedulerApp::TestAppSlider(){
-    if(AfxMessageBox(L"Start with the ChatGPT model picker CLOSED. The scheduler will try to foreground ChatGPT and automatically open the slider. If Windows does not foreground it, switch to ChatGPT within 15 seconds but do not click the picker. The test may temporarily change a verified slider value and restore it; inspect settings if interrupted. No prompt is submitted.",MB_OKCANCEL|MB_ICONWARNING)==IDOK)AppDiagnostic(false,false,false,false,true);
+    if(AfxMessageBox(L"Start with the ChatGPT model picker CLOSED. The scheduler uses Ctrl+Shift+M, one Left/Right step, the reverse step to restore, and Escape. If Windows does not foreground ChatGPT, switch to it within 15 seconds but do not click the picker. Do not touch the mouse or keyboard during the test. Inspect settings if interrupted. No prompt is submitted.",MB_OKCANCEL|MB_ICONWARNING)==IDOK)AppDiagnostic(false,false,false,false,true);
 }
 void SchedulerApp::InspectAppMenus(){AppDiagnostic(true,false);}
 void SchedulerApp::TestAppComposer(){

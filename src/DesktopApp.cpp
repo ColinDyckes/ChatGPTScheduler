@@ -314,7 +314,7 @@ struct Desktop {
         }catch(const Failure& f){log.line(f.message);return -1;}
     }
     void DiscoverRenderer(){
-        log.line(L"V0.1.10 renderer probe (read-only accessibility requests).");
+        log.line(L"V0.1.11 renderer probe (read-only accessibility requests).");
         EnumChildWindows(window,EnumAppChild,reinterpret_cast<LPARAM>(&children));
         log.line(L"Child HWNDs: "+std::to_wstring(children.size())+(children.size()>=128?L" (capped)":L""));
         for(auto& c:children){
@@ -366,7 +366,7 @@ struct Desktop {
         if(outerDocs==0&&renderersWithDocs!=1)log.line(L"No unique UIA document found; scheduled route will stop safely.");
     }
     void Dump(bool raw=false,bool menuDetails=false){
-        log.line(L"V0.1.10 privacy-filtered diagnostic; unknown labels, addresses and transcript text omitted.");
+        log.line(L"V0.1.11 privacy-filtered diagnostic; unknown labels, addresses and transcript text omitted.");
         auto controls=Scan(root,false,raw);
         bool document=Type(root)==UIA_DocumentControlTypeId;
         for(auto& e:controls)document|=Type(e)==UIA_DocumentControlTypeId;
@@ -891,8 +891,80 @@ struct Desktop {
         }while(std::chrono::steady_clock::now()<deadline);
         throw Failure{L"Timed out waiting for the open slider popup; no settings changed."};
     }
+    Element VerifiedSliderPopup(){
+        auto expanded=PickerExpanded();
+        if(!expanded||!*expanded)return {};
+        auto menu=NamedModelMenu();int powers=0,chevrons=0;
+        for(auto& e:Scan(menu))if(Visible(e)&&Enabled(e)&&Type(e)==UIA_MenuItemControlTypeId){
+            auto name=Name(e);if(name==L"Power")++powers;if(name==L"Select model")++chevrons;
+        }
+        return powers==1&&chevrons==1?menu:Element{};
+    }
+    void SliderKey(const Element& editor,WORD key,bool shortcut=false){
+        ModelGuard(editor);
+        Element focus;
+        Check(SUCCEEDED(automation->GetFocusedElement(focus.GetAddressOf()))&&focus,L"Keyboard focus unavailable; no key sent.");
+        if(shortcut){
+            auto open=PickerExpanded();
+            Check(open&&!*open&&SameElement(editor,focus),L"Closed picker or composer focus not verified; no shortcut sent.");
+        }else{
+            auto menu=VerifiedSliderPopup();Check(static_cast<bool>(menu),L"Slider popup not verified; no key sent.");
+            bool scoped=SameElement(focus,menu)||SameElement(focus,ModelPicker());
+            for(auto& e:Scan(menu,true,true))if(SameElement(focus,e)){scoped=true;break;}
+            Check(scoped,L"Keyboard focus is outside the verified slider popup; no key sent.");
+        }
+        std::vector<INPUT> inputs;
+        auto append=[&](WORD vk,bool up){
+            INPUT in{};in.type=INPUT_KEYBOARD;in.ki.wVk=vk;
+            in.ki.dwFlags=(up?KEYEVENTF_KEYUP:0)|((vk==VK_LEFT||vk==VK_RIGHT)?KEYEVENTF_EXTENDEDKEY:0);
+            inputs.push_back(in);
+        };
+        if(shortcut){append(VK_CONTROL,false);append(VK_SHIFT,false);}
+        append(key,false);append(key,true);
+        if(shortcut){append(VK_SHIFT,true);append(VK_CONTROL,true);}
+        for(int vk:{VK_CONTROL,VK_SHIFT,VK_MENU,VK_LWIN,VK_RWIN,VK_LBUTTON,VK_RBUTTON,VK_MBUTTON})
+            Check(!(GetAsyncKeyState(vk)&0x8000),L"User input held; no diagnostic key sent.");
+        Element finalFocus;
+        Check(SUCCEEDED(automation->GetFocusedElement(finalFocus.GetAddressOf()))&&SameElement(focus,finalFocus)&&Foreground(),L"Focus changed before keyboard action; no key sent.");
+        log.line(shortcut?L"Sending Ctrl+Shift+M once.":key==VK_LEFT?L"Sending Left once.":key==VK_RIGHT?L"Sending Right once.":L"Sending Escape once.");
+        const UINT n=static_cast<UINT>(inputs.size());
+        const UINT done=SendInput(n,inputs.data(),sizeof(INPUT));
+        log.line(L"SendInput events accepted: "+std::to_wstring(done)+L" / "+std::to_wstring(n));
+        if(done!=n){
+            // Release only keys whose injected down event may have been accepted.
+            std::vector<INPUT> releases;
+            for(UINT i=0;i<done&&i<n;++i)if(!(inputs[i].ki.dwFlags&KEYEVENTF_KEYUP)){
+                bool released=false;
+                for(UINT j=i+1;j<done&&j<n;++j)if(inputs[j].ki.wVk==inputs[i].ki.wVk&&(inputs[j].ki.dwFlags&KEYEVENTF_KEYUP))released=true;
+                if(!released){auto up=inputs[i];up.ki.dwFlags|=KEYEVENTF_KEYUP;releases.push_back(up);}
+            }
+            if(!releases.empty())SendInput(static_cast<UINT>(releases.size()),releases.data(),sizeof(INPUT));
+            throw Failure{L"Keyboard action incomplete; inspect settings manually. No repeat."};
+        }
+    }
+    Element AwaitSliderPopup(){
+        auto deadline=std::chrono::steady_clock::now()+5s;
+        do{
+            Check(Foreground(),L"ChatGPT lost foreground; no further keyboard input.");
+            try{if(auto menu=VerifiedSliderPopup())return menu;}catch(const Failure&){}
+            std::this_thread::sleep_for(150ms);
+        }while(std::chrono::steady_clock::now()<deadline);
+        throw Failure{L"Shortcut did not produce a verified slider popup; no repeat."};
+    }
+    std::wstring AwaitSliderChange(const Element& editor,const std::wstring& previous){
+        auto deadline=std::chrono::steady_clock::now()+5s;
+        do{
+            ModelGuard(editor);
+            if(VerifiedSliderPopup()){
+                auto labels=PickerLabels();
+                if(!labels.empty()&&labels!=previous)return labels;
+            }
+            std::this_thread::sleep_for(150ms);
+        }while(std::chrono::steady_clock::now()<deadline);
+        throw Failure{L"Slider label change not verified; no repeat or blind restoration. Inspect settings manually."};
+    }
     void TestSlider(){
-        log.line(L"*** Automatic slider popup diagnostic. No chevron, prompt or Send.");
+        log.line(L"*** Keyboard slider diagnostic. No chevron, prompt or Send.");
         if(!Foreground()){
             BOOL raised=SetForegroundWindow(window);
             log.line(raised?L"SetForegroundWindow returned true.":L"SetForegroundWindow returned false; bring ChatGPT forward if needed.");
@@ -900,46 +972,40 @@ struct Desktop {
         auto deadline=std::chrono::steady_clock::now()+15s;
         while(!Foreground()&&std::chrono::steady_clock::now()<deadline)std::this_thread::sleep_for(200ms);
         Check(Foreground(),L"ChatGPT did not reach foreground; no picker action.");
-        log.line(L"ChatGPT foreground verified.");
         auto editor=WaitDiagnosticComposer({},L"Slider test");
         ModelGuard(editor);
         auto originalLabels=PickerLabels();
         auto wasOpen=PickerExpanded();
-        Check(wasOpen.has_value(),L"Initial picker expansion state unavailable.");
-        log.line(*wasOpen?L"Picker initially expanded.":L"Picker initially collapsed.");
-        if(!*wasOpen){
-            try{TogglePicker(editor,true);}
-            catch(const Failure& f){
-                log.line(f.message);
-                log.line(L"*** Failed-open control view (read-only)");
-                Dump(false,true);Dump(true,true);throw;
-            }
+        Check(wasOpen&&!*wasOpen&&!originalLabels.empty(),L"Start with picker closed and readable model/effort labels; no key sent.");
+        Check(SUCCEEDED(editor->SetFocus()),L"Cannot focus original composer.");
+        std::this_thread::sleep_for(150ms);
+        try{
+            SliderKey(editor,L'M',true);
+            AwaitSliderPopup();
+            log.line(L"Shortcut opened verified slider popup.");
+            Check(PickerLabels()==originalLabels,L"Opening changed picker labels; no arrow sent.");
+            // Right from a likely lower endpoint; otherwise Left. No retry at an endpoint.
+            WORD step=(originalLabels.find(L"Instant")!=originalLabels.npos||originalLabels.find(L"Light")!=originalLabels.npos)?VK_RIGHT:VK_LEFT;
+            SliderKey(editor,step);
+            auto changed=AwaitSliderChange(editor,originalLabels);
+            log.line(L"Verified changed picker labels: "+changed);
+            SliderKey(editor,step==VK_LEFT?VK_RIGHT:VK_LEFT);
+            auto restored=AwaitSliderChange(editor,changed);
+            Check(restored==originalLabels,L"Original labels not restored; inspect manually.");
+            log.line(L"Original picker labels restored.");
+            SliderKey(editor,VK_ESCAPE);
+            auto closeDeadline=std::chrono::steady_clock::now()+5s;
+            do{
+                Check(Foreground(),L"ChatGPT lost foreground during close verification.");
+                auto open=PickerExpanded();
+                if(open&&!*open){log.line(L"Escape closed picker; verified. No Send attempted.");return;}
+                std::this_thread::sleep_for(150ms);
+            }while(std::chrono::steady_clock::now()<closeDeadline);
+            throw Failure{L"Escape dismissal not verified; close picker manually. No repeat."};
+        }catch(const Failure& f){
+            log.line(f.message);log.line(L"*** Failure control views (read-only). No Send attempted.");
+            Dump(false,true);Dump(true,true);throw;
         }
-        auto menu=NamedModelMenu();
-        auto controls=Scan(menu);
-        int powers=0,chevrons=0;
-        for(auto& e:controls)if(Visible(e)&&Enabled(e)&&Type(e)==UIA_MenuItemControlTypeId){
-            auto name=Name(e);if(name==L"Power")++powers;if(name==L"Select model")++chevrons;
-        }
-        Check(powers==1&&chevrons==1,L"Expanded picker is not the verified slider popup; no setting changed.");
-        log.line(L"Slider popup verified; no chevron invoked.");
-        auto range=ReadEffortRange(menu);
-        if(range){
-            auto next=std::find_if(range->positions.begin(),range->positions.end(),[&](double v){return std::abs(v-range->current)>1e-6;});
-            Check(next!=range->positions.end()&&!originalLabels.empty(),L"Cannot verify original effort or alternative position; no setting changed.");
-            log.line(L"Testing one verified discrete position, then restoring original.");
-            SetDiagnosticEffort(editor,*range,*next);
-            SetDiagnosticEffort(editor,*range,range->current);
-            Check(PickerLabels()==originalLabels,L"Original picker labels not restored; inspect manually.");
-            log.line(L"Original slider value and labels restored.");
-        }else{
-            log.line(L"No exposed writable discrete slider; no effort change attempted.");
-        }
-        log.line(L"*** Open slider control view (read-only)");
-        Dump(false,true);Dump(true,true);
-        std::this_thread::sleep_for(3s);
-        if(!*wasOpen){TogglePicker(editor,false);log.line(L"Picker closed and verified.");}
-        log.line(L"No Send attempted.");
     }
     void DiscoverModels(){
         log.line(L"*** Model discovery. No prompt insertion or Send.");
