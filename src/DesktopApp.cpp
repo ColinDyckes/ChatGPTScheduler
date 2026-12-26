@@ -1233,46 +1233,124 @@ struct Desktop {
     // Physical click is deliberately restricted to the explicit Open target
     // diagnostic. The hit must be the same sidebar entry (or its non-actionable
     // text descendant), not a menu, another window or a nested action button.
-    void ClickSidebarDiagnostic(const Element& row){
-        Check(Visible(row)&&Enabled(row)&&Sidebar(row)&&Foreground(),L"Sidebar row is no longer actionable.");
-        POINT point{};BOOL got=FALSE;
-        Check(SUCCEEDED(row->GetClickablePoint(&point,&got))&&got,L"No safe clickable point exposed for sidebar row.");
-        RECT bounds{};Check(SUCCEEDED(row->get_CurrentBoundingRectangle(&bounds))&&PtInRect(&bounds,point),
-            L"Clickable point is outside the sidebar row.");
+    template<class Refresh>
+    void ClickSidebarDiagnostic(const Element& row,Refresh refresh){
+        auto actionable=[&](const Element& e){
+            Check(e&&Visible(e),L"Sidebar row not visible; no click.");
+            Check(Enabled(e),L"Sidebar row disabled; no click.");
+            Check(Sidebar(e),L"Sidebar row class changed; no click.");
+            Check(GetForegroundWindow()==window,L"ChatGPT lost exact foreground; no click.");
+        };
+        actionable(row);
+        auto clickable=[](const Element& e){
+            POINT point{};BOOL got=FALSE;RECT bounds{};
+            Check(SUCCEEDED(e->GetClickablePoint(&point,&got))&&got,L"No safe clickable point exposed for sidebar row.");
+            Check(SUCCEEDED(e->get_CurrentBoundingRectangle(&bounds))&&PtInRect(&bounds,point),
+                L"Clickable point is outside the sidebar row.");
+            return point;
+        };
+        POINT point=clickable(row);
         ComPtr<IUIAutomationTreeWalker> walker;
         Check(SUCCEEDED(automation->get_RawViewWalker(walker.GetAddressOf()))&&walker,L"Raw hit-test walker unavailable.");
-        auto safeHit=[&](){
-            if(GetForegroundWindow()!=window)return false;
+        auto checkHit=[&](const Element& expected){
+            Check(GetForegroundWindow()==window,L"Hit-test: ChatGPT lost exact foreground; no click.");
             auto hwnd=WindowFromPoint(point);
-            if(!hwnd||GetAncestor(hwnd,GA_ROOT)!=window)return false;
-            Element hit;if(FAILED(automation->ElementFromPoint(point,hit.GetAddressOf())))return false;
+            Check(hwnd&&GetAncestor(hwnd,GA_ROOT)==window,L"Hit-test: screen point belongs to another window; no click.");
+            Element hit;
+            Check(SUCCEEDED(automation->ElementFromPoint(point,hit.GetAddressOf()))&&hit,L"Hit-test: accessibility element unavailable; no click.");
             for(int depth=0;hit&&depth<=5;++depth){
-                if(SameElement(hit,row))return true;
+                if(SameElement(hit,expected)){
+                    log.line(L"Hit-test: verified sidebar row at ancestry depth "+std::to_wstring(depth));
+                    return;
+                }
                 auto type=Type(hit);
-                if(type!=UIA_TextControlTypeId&&type!=UIA_GroupControlTypeId&&type!=UIA_ImageControlTypeId&&type!=UIA_CustomControlTypeId)return false;
-                if(Pattern<IUIAutomationInvokePattern>(hit,UIA_InvokePatternId)||Sidebar(hit))return false;
-                Element parent;if(FAILED(walker->GetParentElement(hit.Get(),parent.GetAddressOf())))return false;
+                Check(type==UIA_TextControlTypeId||type==UIA_GroupControlTypeId||type==UIA_ImageControlTypeId||type==UIA_CustomControlTypeId,
+                    L"Hit-test: point is on a different actionable control; no click.");
+                Check(!Pattern<IUIAutomationInvokePattern>(hit,UIA_InvokePatternId)&&!Sidebar(hit),
+                    L"Hit-test: point is on a nested action or different sidebar row; no click.");
+                Element parent;Check(SUCCEEDED(walker->GetParentElement(hit.Get(),parent.GetAddressOf())),
+                    L"Hit-test: cannot verify accessible ancestry; no click.");
                 hit=parent;
             }
-            return false;
+            throw Failure{L"Hit-test: expected sidebar row not found in ancestry; no click."};
         };
-        auto noInput=[](){
+        auto checkInput=[](){
             for(int vk:{VK_CONTROL,VK_SHIFT,VK_MENU,VK_LWIN,VK_RWIN,VK_LBUTTON,VK_RBUTTON,VK_MBUTTON})
-                if(GetAsyncKeyState(vk)&0x8000)return false;
-            return true;
+                Check(!(GetAsyncKeyState(vk)&0x8000),L"Input guard: modifier or mouse button pressed; no click.");
         };
-        Check(noInput()&&safeHit(),L"Sidebar hit-test or input guard failed; no click.");
+        auto checkPointer=[&](){
+            POINT actual{};
+            Check(GetCursorPos(&actual)!=FALSE,L"Pointer guard: cursor position unavailable; no click.");
+            Check(actual.x==point.x&&actual.y==point.y,L"Pointer guard: cursor moved; no click.");
+        };
+        checkInput();checkHit(row);
         Check(SetCursorPos(point.x,point.y)!=FALSE,L"Could not position pointer for diagnostic click.");
-        // Hover can reveal a menu button; re-check the exact screen hit.
-        std::this_thread::sleep_for(120ms);POINT actual{};
-        Check(GetCursorPos(&actual)&&actual.x==point.x&&actual.y==point.y&&noInput()&&safeHit()&&Visible(row)&&Enabled(row),
-            L"Pointer, foreground or sidebar target changed; no click.");
+        // Hover may animate a long title or reveal a menu. Do not assume
+        // the pre-hover element or clickable point is still valid.
+        std::this_thread::sleep_for(400ms);
+        checkPointer();checkInput();
+        Check(GetForegroundWindow()==window,L"Foreground guard: ChatGPT lost foreground during hover; no click.");
+        auto current=refresh();
+        Check(current&&SameElement(row,current),L"Identity guard: sidebar row changed during hover; no click.");
+        actionable(current);
+        POINT fresh=clickable(current);
+        log.line(L"Hover settled; fresh clickable point "+std::wstring(fresh.x==point.x&&fresh.y==point.y?L"unchanged":L"changed"));
+        // Keep the pointer where it was placed only if it is still inside
+        // the freshly acquired row and passes a fresh exact hit test.
+        RECT bounds{};
+        Check(SUCCEEDED(current->get_CurrentBoundingRectangle(&bounds))&&PtInRect(&bounds,point),
+            L"Bounds guard: original point no longer inside refreshed row; no click.");
+        checkHit(current);checkPointer();checkInput();actionable(current);
+        log.line(L"Pre-click guards passed: identity, bounds, exact foreground, hit-test, pointer and input.");
         INPUT events[2]{};events[0].type=INPUT_MOUSE;events[0].mi.dwFlags=MOUSEEVENTF_LEFTDOWN;
         events[1].type=INPUT_MOUSE;events[1].mi.dwFlags=MOUSEEVENTF_LEFTUP;
         auto count=SendInput(2,events,sizeof(INPUT));
         if(count==1)SendInput(1,&events[1],sizeof(INPUT));
         log.line(L"Diagnostic sidebar mouse events accepted: "+std::to_wstring(count)+L"/2");
         Check(count==2,L"Mouse click incomplete; no further action.");
+    }
+    struct NavigationEvidence {
+        Element document;
+        std::optional<ChatUrl> url;
+        std::wstring documentName;
+        int documents=0;
+        std::optional<bool> selected,legacySelected,focused;
+    };
+    NavigationEvidence ReadNavigationEvidence(const Element& row,const wchar_t* phase){
+        NavigationEvidence evidence;
+        auto controls=Scan(root,true,true);controls.insert(controls.begin(),root);
+        for(auto& e:controls)if(Type(e)==UIA_DocumentControlTypeId&&Visible(e)){
+            ++evidence.documents;evidence.document=e;
+        }
+        if(evidence.documents==1){
+            evidence.url=Url(evidence.document);
+            evidence.documentName=Name(evidence.document);
+        }else evidence.document.Reset();
+        if(row){
+            BOOL flag=FALSE;
+            if(auto p=Pattern<IUIAutomationSelectionItemPattern>(row,UIA_SelectionItemPatternId))
+                if(SUCCEEDED(p->get_CurrentIsSelected(&flag)))evidence.selected=flag!=FALSE;
+            if(auto state=LegacyState(row))evidence.legacySelected=(*state&STATE_SYSTEM_SELECTED)!=0;
+            if(SUCCEEDED(row->get_CurrentHasKeyboardFocus(&flag)))evidence.focused=flag!=FALSE;
+        }
+        auto flagText=[](const std::optional<bool>& v){return !v?L"unavailable":*v?L"true":L"false";};
+        log.line(std::wstring(phase)+L": visible documents="+std::to_wstring(evidence.documents)+
+            L"; canonical URL="+(evidence.url?L"present":L"unavailable")+
+            L"; target selected="+flagText(evidence.selected)+L"; legacy selected="+flagText(evidence.legacySelected)+
+            L"; target focused="+flagText(evidence.focused));
+        return evidence;
+    }
+    void CompareNavigationEvidence(const NavigationEvidence& before,const NavigationEvidence& after){
+        auto change=[](const std::optional<bool>& a,const std::optional<bool>& b){
+            return !a||!b?L"unavailable":*a==*b?L"unchanged":L"changed";
+        };
+        log.line(L"Navigation comparison (diagnostic only): document element="+
+            std::wstring(!before.document||!after.document?L"unavailable":SameElement(before.document,after.document)?L"same":L"changed")+
+            L"; document title="+(!before.document||!after.document||before.documentName.empty()||after.documentName.empty()?L"unavailable":before.documentName==after.documentName?L"unchanged":L"changed")+
+            L"; canonical URL="+(!before.url||!after.url?L"unavailable":before.url->canonical==after.url->canonical?L"unchanged":L"changed")+
+            L"; target selection="+change(before.selected,after.selected)+
+            L"; legacy selection="+change(before.legacySelected,after.legacySelected)+
+            L"; keyboard focus="+change(before.focused,after.focused));
     }
     std::optional<bool> ProjectExpanded(const Element& row){
         std::optional<bool> result;
@@ -1341,7 +1419,7 @@ struct Desktop {
             ++sidebarCount;if(exact(Name(e)))matches.push_back(e);
         }
         log.line(L"Visible sidebar buttons: "+std::to_wstring(sidebarCount)+L"; exact configured project-title candidates: "+std::to_wstring(matches.size()));
-        log.line(L"V0.1.17 raw sidebar and IA2 project discovery. No prompt, model or Send.");
+        log.line(L"V0.1.18 raw sidebar and IA2 project discovery. No prompt, model or Send.");
         // The configured title can occur on a text descendant, not on its parent
         // control. Do not log any actual title, URL, identifier or attribute data.
         auto all=Scan(root,true,true);
@@ -1440,7 +1518,7 @@ struct Desktop {
         auto expanded=ProjectExpanded(folder);Check(expanded.has_value(),L"Project expansion state unavailable.");
         if(!*expanded){
             log.line(L"Expanding uniquely matched collapsed project (diagnostic only).");
-            ClickSidebarDiagnostic(folder);std::this_thread::sleep_for(700ms);
+            ClickSidebarDiagnostic(folder,[&](){auto e=freshFolder();Check(ProjectExpanded(e)==false,L"Project expansion changed during hover; no click.");return e;});std::this_thread::sleep_for(700ms);
             folder=freshFolder();
             Check(ProjectExpanded(folder)==true,L"Project did not expand; stopped without retry.");
         }
@@ -1453,8 +1531,28 @@ struct Desktop {
         if(target&&wanted)Check(SameProject(*target,*wanted)&&!target->conversation.empty(),
             L"First row has conflicting scoped URL; no click.");
         log.line(L"Open target diagnostic: clicking first structurally associated row; no prompt, model change or Send.");
-        ClickSidebarDiagnostic(conversation);
-        std::this_thread::sleep_for(900ms);
+        const auto before=ReadNavigationEvidence(conversation,L"Before conversation click");
+        const auto conversationName=Name(conversation);
+        ClickSidebarDiagnostic(conversation,[&](){
+            auto e=freshFolder();
+            Check(SameElement(folder,e)&&ProjectExpanded(e)==true,L"Project scope changed during hover; no click.");
+            auto first=FirstProjectConversation(e);
+            if(auto u=Url(first);u&&wanted)Check(SameProject(*u,*wanted)&&!u->conversation.empty(),
+                L"Refreshed row has conflicting scoped URL; no click.");
+            return first;
+        });
+        std::this_thread::sleep_for(1000ms);
+        Element afterRow;
+        try{
+            auto e=freshFolder();
+            if(ProjectExpanded(e)==true){
+                auto first=FirstProjectConversation(e);
+                if(Name(first)==conversationName)afterRow=first;
+            }
+        }catch(const Failure& f){log.line(f.message);}
+        if(!afterRow)log.line(L"Post-click target row unavailable or changed; selection evidence not available.");
+        const auto after=ReadNavigationEvidence(afterRow,L"After conversation click");
+        CompareNavigationEvidence(before,after);
         log.line(L"Post-conversation navigation control view (read-only).");Dump();
         log.line(target&&wanted&&Current(*target)?L"Scoped conversation URL verified after diagnostic click.":L"Conversation still not URL-verified; no submission authorised.");
 
