@@ -161,6 +161,17 @@ inline DocumentTitleRelation CompareDocumentTitle(std::wstring_view document,std
             return DocumentTitleRelation::AppSuffix;
     return DocumentTitleRelation::Different;
 }
+// Title evidence is only one part of the native Latest structural contract.
+// Require a genuinely different source title or affirmative row selection.
+// Destination equality must be exact; never authorize with a suffix or
+// normalized match alone.
+inline bool StructuralLatestTitleEvidence(std::wstring_view before,std::wstring_view after,
+                                         std::wstring_view row,bool positiveSelection){
+    const auto source=CompareDocumentTitle(before,row);
+    return (source==DocumentTitleRelation::Different||
+        (source!=DocumentTitleRelation::Unavailable&&positiveSelection))&&
+        CompareDocumentTitle(after,row)==DocumentTitleRelation::Exact;
+}
 inline bool CopyConversationLinkLabel(std::wstring_view name){
     auto n=NormalizeDiagnosticTitle(name);
     return n==L"copy link"||n==L"copy conversation link"||n==L"copy chat link";

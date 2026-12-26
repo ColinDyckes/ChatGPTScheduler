@@ -379,6 +379,13 @@ struct Desktop {
     HWND window{};
     std::vector<ChildWindow> children;
     Log& log;
+    // Canonical and structural evidence are distinct; never construct a URL
+    // from a title. Structural proof is native Latest only and job-local.
+    struct JobTarget {
+        std::optional<ChatUrl> canonical;
+        std::wstring projectName,conversationName;
+        Element folder,row,document;
+    };
     explicit Desktop(Log& l):log(l){
         HDESK input=OpenInputDesktop(0,FALSE,DESKTOP_READOBJECTS);
         wchar_t desktopName[128]{};DWORD needed=0;
@@ -1191,20 +1198,20 @@ struct Desktop {
         Check(DefaultSliderPosition(labels).has_value(),L"Closed picker is not a supported Default slider state.");
         return labels;
     }
-    std::wstring MoveDefaultSlider(const Element& editor,std::wstring labels,int wanted,const ChatUrl* target=nullptr){
+    std::wstring MoveDefaultSlider(const Element& editor,std::wstring labels,int wanted,const JobTarget* target=nullptr){
         auto position=DefaultSliderPosition(labels);
         Check(position&&wanted>=0&&wanted<5,L"Unsupported Default slider position.");
         for(int i=0;i<4&&*position!=wanted;++i){
-            if(target)Check(Current(*target),L"Conversation changed before slider action.");
+            if(target)Check(CurrentJobTarget(*target),L"Conversation changed before slider action.");
             const int next=*position+(wanted>*position?1:-1);
             OpenSliderFromClosed(editor,labels);
-            if(target)Check(Current(*target),L"Conversation changed before slider arrow.");
+            if(target)Check(CurrentJobTarget(*target),L"Conversation changed before slider arrow.");
             SliderKey(editor,next>*position?VK_RIGHT:VK_LEFT);
             std::this_thread::sleep_for(350ms);
             labels=CloseSliderAndRead(editor);
             position=DefaultSliderPosition(labels);
             Check(position&&*position==next,L"Unexpected slider transition; no repeat. Inspect model settings manually.");
-            if(target)Check(Current(*target),L"Conversation changed after slider action.");
+            if(target)Check(CurrentJobTarget(*target),L"Conversation changed after slider action.");
         }
         Check(*position==wanted,L"Requested Default slider position not verified.");
         return labels;
@@ -1230,8 +1237,8 @@ struct Desktop {
             Dump(false,true);Dump(true,true);throw;
         }
     }
-    // Physical click is deliberately restricted to the explicit Open target
-    // diagnostic. The hit must be the same sidebar entry (or its non-actionable
+    // Physical click is restricted to verified project/first-conversation
+    // navigation (manual or native Latest). The hit must be the same sidebar entry (or its non-actionable
     // text descendant), not a menu, another window or a nested action button.
     template<class Refresh>
     void ClickSidebarDiagnostic(const Element& row,Refresh refresh){
@@ -1454,7 +1461,7 @@ struct Desktop {
             ++sidebarCount;if(exact(Name(e)))matches.push_back(e);
         }
         log.line(L"Visible sidebar buttons: "+std::to_wstring(sidebarCount)+L"; exact configured project-title candidates: "+std::to_wstring(matches.size()));
-        log.line(L"V0.1.19 raw sidebar and IA2 project discovery. No prompt, model or Send.");
+        log.line(L"V0.1.20 raw sidebar and IA2 project discovery. No prompt, model or Send.");
         // The configured title can occur on a text descendant, not on its parent
         // control. Do not log any actual title, URL, identifier or attribute data.
         auto all=Scan(root,true,true);
@@ -1615,6 +1622,110 @@ struct Desktop {
         log.line(L"Verified scoped document identity.");
         return target;
     }
+    // All exposed rows (including offscreen rows) participate in ambiguity
+    // checks. Collapsed unloaded projects are not assumed to be enumerated.
+    std::vector<Element> NamedSidebarRows(std::wstring_view name){
+        std::vector<Element> matches;
+        for(auto& e:Scan(root,true,true)){
+            const auto type=Type(e);
+            if(Sidebar(e)&&(type==UIA_ButtonControlTypeId||type==UIA_HyperlinkControlTypeId||type==UIA_TreeItemControlTypeId)&&
+                DiagnosticTitleMatch(Name(e),name))matches.push_back(e);
+        }
+        return matches;
+    }
+    Element StructuralFolder(std::wstring_view name){
+        auto matches=NamedSidebarRows(name);
+        Check(matches.size()==1,L"Structural Latest: project title missing or ambiguous; stopped.");
+        auto folder=matches.front();
+        Check(Name(folder)==name&&Type(folder)==UIA_ButtonControlTypeId&&Visible(folder)&&Enabled(folder)&&
+            ProjectExpanded(folder).has_value(),L"Structural Latest: exact actionable expandable project not verified.");
+        return folder;
+    }
+    void VerifyStructuralRow(const JobTarget& target,const Element& folder,const Element& row){
+        Check(folder&&row&&SameElement(folder,target.folder)&&SameElement(row,target.row)&&
+            ProjectExpanded(folder)==true&&Name(row)==target.conversationName,
+            L"Structural Latest: project or first conversation changed; stopped.");
+        auto matches=NamedSidebarRows(target.conversationName);
+        Check(matches.size()==1&&SameElement(matches.front(),row),L"Structural Latest: conversation title ambiguous in exposed sidebar; stopped.");
+        // If canonical evidence appears, do not silently downgrade it to a
+        // title. Resolve the job again using the canonical route next time.
+        Check(!Url(folder)&&!Url(row),L"Structural Latest: canonical navigation evidence appeared; stopped without downgrade.");
+    }
+    bool CurrentJobTarget(const JobTarget& target){
+        if(target.canonical)return Current(*target.canonical);
+        Check(GetForegroundWindow()==window&&target.folder&&target.row&&target.document&&
+            !target.projectName.empty()&&!target.conversationName.empty(),L"Structural Latest: target or exact foreground unavailable.");
+        auto folder=StructuralFolder(target.projectName);
+        Check(ProjectExpanded(folder)==true,L"Structural Latest: project is no longer expanded.");
+        auto row=FirstProjectConversation(folder);
+        VerifyStructuralRow(target,folder,row);
+        auto now=ReadNavigationEvidence(row,L"Structural Latest revalidation");
+        Check(now.documents==1&&now.document&&SameElement(now.document,target.document)&&
+            CompareDocumentTitle(now.documentName,target.conversationName)==DocumentTitleRelation::Exact&&
+            !now.url&&GetForegroundWindow()==window,L"Structural Latest: document changed, ambiguous or URL appeared; stopped.");
+        log.line(L"Structural Latest verified: same exact project, first row and destination document. No canonical URL claim.");
+        return true;
+    }
+    JobTarget ResolveJobTarget(const Job& job){
+        const auto project=ProjectPage(job.projectUrl);
+        Check(project.has_value(),L"Invalid project URL.");
+        // Specific conversations and legacy jobs without an exact remote
+        // project name retain the strict canonical resolver. A scoped route
+        // exposed for this project also takes precedence; never fall back
+        // after a canonical identity error.
+        auto canonical=[&](){JobTarget result;result.canonical=ResolveTarget(job);return result;};
+        if(!job.latest||job.chatgptProjectName.empty())return canonical();
+        auto hasScopedRoute=[&](){
+            auto nodes=Scan(root,true,true);nodes.insert(nodes.begin(),root);
+            for(auto& e:nodes)if(Visible(e)&&(Sidebar(e)||Type(e)==UIA_DocumentControlTypeId||Type(e)==UIA_HyperlinkControlTypeId))
+                if(auto u=Url(e);u&&SameProject(*u,*project))return true;
+            return false;
+        };
+        if(hasScopedRoute())return canonical();
+        Check(GetForegroundWindow()==window,L"Structural Latest: exact ChatGPT foreground required.");
+        if(NamedSidebarRows(job.chatgptProjectName).empty()){
+            OpenSidebarIfClosed();
+            if(NamedSidebarRows(job.chatgptProjectName).empty()){
+                if(ExpandProjects())std::this_thread::sleep_for(500ms);
+            }
+        }
+        if(hasScopedRoute())return canonical();
+        JobTarget result;result.projectName=job.chatgptProjectName;
+        auto folder=StructuralFolder(result.projectName);
+        Check(!Url(folder),L"Structural Latest: project row exposes conflicting canonical URL; stopped.");
+        if(ProjectExpanded(folder)==false){
+            log.line(L"Structural Latest: expanding exact uniquely matched collapsed project.");
+            ClickSidebarDiagnostic(folder,[&](){auto e=StructuralFolder(result.projectName);Check(ProjectExpanded(e)==false&&!Url(e),L"Structural Latest: project expansion changed; no click.");return e;});
+            std::this_thread::sleep_for(700ms);
+            folder=StructuralFolder(result.projectName);
+            Check(ProjectExpanded(folder)==true,L"Structural Latest: project did not expand; stopped without retry.");
+        }
+        if(hasScopedRoute())return canonical();
+        result.folder=folder;result.row=FirstProjectConversation(folder);result.conversationName=Name(result.row);
+        VerifyStructuralRow(result,StructuralFolder(result.projectName),result.row);
+        auto before=ReadNavigationEvidence(result.row,L"Structural Latest before click");
+        Check(before.documents==1&&before.document&&!before.documentName.empty(),L"Structural Latest: source document unavailable; stopped.");
+        // If the source already has the same title, require positive selection
+        // evidence; otherwise a click on an identically named document could
+        // be indistinguishable from failed navigation (e.g. hidden duplicate).
+        const bool positiveSelection=before.selected==true||before.legacySelected==true;
+        Check(StructuralLatestTitleEvidence(before.documentName,result.conversationName,result.conversationName,positiveSelection),
+            L"Structural Latest: destination already has matching title but selection is not proven; start from a different conversation.");
+        log.line(L"Structural Latest: clicking first verified conversation; no settings or draft yet.");
+        ClickSidebarDiagnostic(result.row,[&](){auto f=StructuralFolder(result.projectName);auto r=FirstProjectConversation(f);VerifyStructuralRow(result,f,r);return r;});
+        std::this_thread::sleep_for(1000ms);
+        auto refreshedFolder=StructuralFolder(result.projectName);
+        auto refreshedRow=FirstProjectConversation(refreshedFolder);
+        VerifyStructuralRow(result,refreshedFolder,refreshedRow);
+        auto after=ReadNavigationEvidence(refreshedRow,L"Structural Latest after click");
+        CompareNavigationEvidence(before,after);
+        Check(after.documents==1&&after.document&&StructuralLatestTitleEvidence(before.documentName,after.documentName,result.conversationName,positiveSelection)&&
+            !after.url,L"Structural Latest: destination exact title not verified or canonical URL appeared; stopped.");
+        result.document=after.document;
+        Check(CurrentJobTarget(result),L"Structural Latest: initial proof not stable.");
+        log.line(L"Resolved native Latest using exact structural evidence, not canonical URL.");
+        return result;
+    }
     void DiscoverModels(){
         log.line(L"*** Model discovery. No prompt insertion or Send.");
         auto initialMenu=WaitForModelPopup();
@@ -1750,26 +1861,16 @@ bool VerifyDesktopTarget(const Job& job,std::wstring& message){
         try{
             Check(ValidJob(job),L"Invalid project, conversation or task.");
             Desktop d(log);d.BringForeground(true);d.Dump();
-            ChatUrl target;
-            try{target=d.ResolveTarget(job);}
+            Desktop::JobTarget target;
+            try{target=d.ResolveJobTarget(job);}
             catch(const Failure& original){
-                if(job.latest){try{
-                    const auto evidence=d.ProbeProjectTitle(job,true);
-                    if(evidence!=Desktop::ManualNavigationEvidence::None){
-                        message=evidence==Desktop::ManualNavigationEvidence::ScopedUrl?
-                            L"Navigation: scoped URL observed. Run Open target again to verify composer. Nothing sent.":
-                            evidence==Desktop::ManualNavigationEvidence::TitleMatched?
-                            L"Navigation: destination document title matches the first project conversation. Canonical URL not verified; nothing sent.":
-                            L"Navigation: guarded conversation click completed. Destination identity not verified; nothing sent.";
-                        message+=L"\n"+log.path.wstring();
-                        return false; // diagnostic evidence never permits submission
-                    }
-                }catch(const Failure& probe){log.line(probe.message);}}
+                if(job.latest){try{d.ProbeProjectTitle(job,false);}catch(const Failure& probe){log.line(probe.message);}}
                 throw original;
             }
             auto edit=d.WaitDiagnosticComposer({},L"target only");
-            Check(d.Current(target)&&d.Foreground()&&edit,L"Conversation or composer not verified.");
-            message=L"Verified scoped conversation and composer. No model change, prompt or Send.";
+            Check(d.CurrentJobTarget(target)&&d.Foreground()&&edit,L"Conversation or composer not verified.");
+            message=target.canonical?L"Verified scoped conversation and composer. No model change, prompt or Send.":
+                L"Verified native Latest structure, exact document title and composer (not canonical URL). No model change, prompt or Send.";
             ok=true;
         }catch(const Failure& f){log.line(f.message);message=f.message;}
         message+=L"\n"+log.path.wstring();return ok;
@@ -1785,8 +1886,8 @@ Result RunDesktopJob(const Job& job){
             auto wanted=DefaultSliderTask(job.task.model,job.task.effort);
             Check(wanted.has_value(),L"Task model/reasoning is not one of the five supported Default slider positions.");
             Desktop d(log);d.BringForeground(false);d.Dump();
-            ChatUrl target;
-            try{target=d.ResolveTarget(job);}
+            Desktop::JobTarget target;
+            try{target=d.ResolveJobTarget(job);}
             catch(const Failure& original){
                 // Collect the same bounded diagnostic after failure, but do not
                 // invoke a title candidate, alter settings, or retry the job.
@@ -1794,12 +1895,12 @@ Result RunDesktopJob(const Job& job){
                 throw original;
             }
             auto edit=d.WaitDiagnosticComposer({},L"scheduled target");
-            Check(d.Current(target)&&d.Foreground()&&ReadComposer(edit,log,L"scheduled initial").Is(L"")&&d.DiagnosticSendState(false),
+            Check(d.CurrentJobTarget(target)&&d.Foreground()&&ReadComposer(edit,log,L"scheduled initial").Is(L"")&&d.DiagnosticSendState(false),
                 L"Target or empty app composer not verified; no settings or draft changed.");
             auto labels=d.ClosedDefaultLabels(edit);
             d.MoveDefaultSlider(edit,labels,*wanted,&target);
             auto current=d.WaitDiagnosticComposer(edit,L"scheduled before insertion");
-            Check(d.SelectedDefaultSlider(current,*wanted)&&d.Current(target)&&d.Foreground()&&
+            Check(d.SelectedDefaultSlider(current,*wanted)&&d.CurrentJobTarget(target)&&d.Foreground()&&
                 ReadComposer(current,log,L"scheduled before insertion").Is(L"")&&d.DiagnosticSendState(false),
                 L"Target, mode or empty app composer not verified; no draft changed.");
             SetComposerValue(current,job.task.prompt);
@@ -1811,10 +1912,10 @@ Result RunDesktopJob(const Job& job){
             auto invoke=Pattern<IUIAutomationInvokePattern>(send,UIA_InvokePatternId);
             auto final=d.WaitDiagnosticComposer(edit,L"scheduled final");
             Check(invoke&&d.SelectedDefaultSlider(final,*wanted)&&ReadComposer(final,log,L"scheduled final").Is(job.task.prompt)&&
-                d.DiagnosticSendState(true)&&d.Current(target)&&d.Foreground(),
+                d.DiagnosticSendState(true)&&d.CurrentJobTarget(target)&&d.Foreground(),
                 L"Final target, mode, prompt or Send not verified; draft left unsent.");
             auto freshSend=d.Unique(d.Scan(d.root),[](auto& e){auto n=Name(e);return Type(e)==UIA_ButtonControlTypeId&&(n==L"Send prompt"||n==L"Send message"||n==L"Send");});
-            Check(d.SameElement(send,freshSend)&&d.Current(target)&&d.Foreground(),L"Send or target changed; draft left unsent.");
+            Check(d.SameElement(send,freshSend)&&d.CurrentJobTarget(target)&&d.Foreground(),L"Send or target changed; draft left unsent.");
             // Mark before invoking, never repeat after this point. UIA cannot yet reliably prove delivery.
             log.line(L"Attempting one Send Invoke; no auto retry.");
             attempted=true;HRESULT hr=invoke->Invoke();

@@ -38,6 +38,13 @@ int main(){
     assert(CompareDocumentTitle(L"Another Example chat",L"Example chat")==DocumentTitleRelation::Different);
     assert(CompareDocumentTitle(L"Example chat older",L"Example chat")==DocumentTitleRelation::Different);
     assert(CompareDocumentTitle(L"ChatGPT",L"")==DocumentTitleRelation::Unavailable);
+    assert(StructuralLatestTitleEvidence(L"Other chat",L"Latest chat",L"Latest chat",false));
+    assert(!StructuralLatestTitleEvidence(L"Latest chat",L"Latest chat",L"Latest chat",false));
+    assert(StructuralLatestTitleEvidence(L"Latest chat",L"Latest chat",L"Latest chat",true));
+    assert(!StructuralLatestTitleEvidence(L"Latest chat - ChatGPT",L"Latest chat",L"Latest chat",false));
+    assert(!StructuralLatestTitleEvidence(L"Other chat",L"Latest chat - ChatGPT",L"Latest chat",true));
+    assert(!StructuralLatestTitleEvidence(L"Other chat",L"latest chat",L"Latest chat",true));
+    assert(!StructuralLatestTitleEvidence(L"",L"Latest chat",L"Latest chat",true));
     assert(CopyConversationLinkLabel(L"Copy Link"));
     assert(CopyConversationLinkLabel(L"Copy conversation link"));
     assert(!CopyConversationLinkLabel(L"Share"));
