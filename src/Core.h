@@ -248,10 +248,20 @@ inline std::optional<ChatUrl> ProjectPage(std::wstring_view url){
     p->canonical=L"https://chatgpt.com/g/"+p->project+L"/project";
     return p;
 }
+ // Direct mode has no membership constraint beyond any project encoded in the
+ // conversation URL itself. An unscoped URL identifies the conversation, not a project.
+inline bool SameDirectConversation(const ChatUrl& wanted,const ChatUrl& actual){
+    return !wanted.conversation.empty() && wanted.conversation==actual.conversation &&
+        (wanted.project.empty() || SameProject(wanted,actual));
+}
 inline bool ValidJob(const Job& job) {
+    if(job.task.prompt.empty() || job.task.model.empty() || job.task.effort.empty() || job.task.prompt.size()>32000)return false;
+    if(job.projectUrl.empty()){
+        auto c=ParseUrl(job.chatUrl);
+        return job.browser==Browser::DesktopApp && !job.latest && c && !c->conversation.empty();
+    }
     auto p=ParseUrl(job.projectUrl);
-    if(!p || p->project.empty() || !p->conversation.empty() || job.task.prompt.empty() ||
-       job.task.model.empty() || job.task.effort.empty() || job.task.prompt.size()>32000) return false;
+    if(!p || p->project.empty() || !p->conversation.empty()) return false;
     if(job.latest) return true;
     auto c=ParseUrl(job.chatUrl);
     // Unscoped links are permitted only after a visible project-page membership check.

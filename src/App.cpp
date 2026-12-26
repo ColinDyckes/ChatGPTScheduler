@@ -277,7 +277,7 @@ protected:
         tabInfo.m_bDocumentMenu=TRUE;
         EnableMDITabbedGroups(TRUE,tabInfo);
         Status(L"Ready — open a project to begin");
-        UiTrace("Scheduler V0.1.21 startup");
+        UiTrace("Scheduler V0.1.22 startup");
         if(!SetTimer(kSchedulerTimer,500,nullptr))return -1;return 0;
     }
     afx_msg void OnTimer(UINT_PTR id){
@@ -383,14 +383,14 @@ class ProjectView:public CScrollView{
         when.SetCurSel(p->scheduleMode);Text(delay,p->delay);
         if(p->scheduledDate>0){CTime date(static_cast<__time64_t>(p->scheduledDate));datetime.SetTime(&date);}
         taskIndex=p->selectedTask;LoadTask();refreshing=false;dirty=false;
-        SetStatus(p->projectUrl.empty()?L"Paste the project's ChatGPT URL to configure the target.":L"Ready. Settings are local to this computer.");
+        SetStatus(p->projectUrl.empty()?L"For a native specific conversation, paste its URL and leave Project URL blank.":L"Ready. Settings are local to this computer.");
     }
     bool SaveProjectFields(){return FlushEdits(true);}
     void Queue(bool immediate){
         if(!P())return;
         if(!FlushEdits(true))return;auto p=CurrentProject();auto t=CurrentTask();
-        Job j;j.projectId=p.id;j.projectName=p.name;j.chatgptProjectName=p.chatgptProjectName;j.name=p.name+L" / "+t.name;if(auto u=ProjectPage(p.projectUrl))j.projectUrl=u->canonical;j.chatUrl=p.chatUrl;j.latest=p.latest;j.browser=p.browser;j.task=std::move(t);j.due=Now();
-        if(Trim(Get(name)).empty()||!ValidTask(j.task)||!ValidJob(j)){Message(L"Configure a valid project, target conversation, prompt, model and reasoning effort first.");return;}
+        Job j;j.projectId=p.id;j.projectName=p.name;j.chatgptProjectName=p.chatgptProjectName;j.name=p.name+L" / "+t.name;j.projectUrl=p.projectUrl;if(auto u=ProjectPage(p.projectUrl))j.projectUrl=u->canonical;j.chatUrl=p.chatUrl;j.latest=p.latest;j.browser=p.browser;j.task=std::move(t);j.due=Now();
+        if(Trim(Get(name)).empty()||!ValidTask(j.task)||!ValidJob(j)){Message(L"Enter a project URL, or select native Specific with a conversation URL, and a valid task.");return;}
         if(!immediate){
             int mode=when.GetCurSel();
             if(mode==0){
@@ -442,7 +442,7 @@ protected:
         LOGFONTW lf{};const UINT dpi=::GetDpiForWindow(m_hWnd);
         lf.lfHeight=-MulDiv(10,static_cast<int>(dpi?dpi:96),72);
         wcscpy_s(lf.lfFaceName,L"Segoe UI");font.CreateFontIndirect(&lf);
-        const wchar_t* titles[]={L"Local project name:",L"ChatGPT project name:",L"Project URL:",L"Conversation URL:",L"Target:",L"Backend:",L"Saved task:",L"Task name:",L"Task command:",L"Model:",L"Reasoning:",L"Schedule mode:",L"Delay (h:m:s):",L"Local date / time:"};
+        const wchar_t* titles[]={L"Local project name:",L"ChatGPT project name:",L"Project URL (native optional):",L"Conversation URL:",L"Target:",L"Backend:",L"Saved task:",L"Task name:",L"Task command:",L"Model:",L"Reasoning:",L"Schedule mode:",L"Delay (h:m:s):",L"Local date / time:"};
         for(int i=0;i<14;++i){labels[i].Create(titles[i],WS_CHILD|WS_VISIBLE,CRect(),this);labels[i].SetFont(&font);}
         AddEdit(name,IDC_PROJECT_NAME);AddEdit(chatgptName,IDC_CHATGPT_PROJECT_NAME);AddEdit(projectUrl,IDC_PROJECT_URL);AddEdit(chatUrl,IDC_CHAT_URL);AddEdit(taskName,IDC_TASK_NAME);AddEdit(prompt,IDC_PROMPT,true);AddEdit(delay,IDC_DELAY);
         AddCombo(target,IDC_TARGET);target.AddString(L"Latest (top project conversation)");target.AddString(L"Specific conversation URL");
@@ -475,8 +475,8 @@ protected:
         if(!P()||!FlushEdits(true))return;auto p=CurrentProject();if(p.browser==Browser::DesktopApp){
             if(app.Busy()){Message(L"Wait for the running job before testing navigation.");return;}
             Job j;j.projectId=p.id;j.projectName=p.name;j.chatgptProjectName=p.chatgptProjectName;j.browser=p.browser;j.latest=p.latest;j.chatUrl=p.chatUrl;j.task=CurrentTask();
-            if(auto u=ProjectPage(p.projectUrl))j.projectUrl=u->canonical;
-            if(!ValidJob(j)){Message(L"Configure a valid project, conversation and task first.");return;}
+            j.projectUrl=p.projectUrl;if(auto u=ProjectPage(p.projectUrl))j.projectUrl=u->canonical;
+            if(!ValidJob(j)){Message(L"Enter a project URL, or select native Specific with a conversation URL, and a valid task.");return;}
             try{auto f=std::async(std::launch::async,[j]{std::wstring m;VerifyDesktopTarget(j,m);return m;});Message(f.get());}
             catch(...){Message(L"Could not test target navigation.");}return;
         }auto url=p.latest?p.projectUrl:p.chatUrl;

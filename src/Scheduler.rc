@@ -110,8 +110,8 @@ BEGIN
 END
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 0,1,21,0
- PRODUCTVERSION 0,1,21,0
+ FILEVERSION 0,1,22,0
+ PRODUCTVERSION 0,1,22,0
  FILEFLAGSMASK VS_FFI_FILEFLAGSMASK
 #ifdef _DEBUG
  FILEFLAGS VS_FF_DEBUG
@@ -126,9 +126,9 @@ VS_VERSION_INFO VERSIONINFO
    BLOCK "040904b0"
    BEGIN
     VALUE "FileDescription", "ChatGPT Scheduler"
-    VALUE "FileVersion", "0.1.21"
+    VALUE "FileVersion", "0.1.22"
     VALUE "ProductName", "ChatGPT Scheduler"
-    VALUE "ProductVersion", "0.1.21"
+    VALUE "ProductVersion", "0.1.22"
    END
   END
   BLOCK "VarFileInfo"

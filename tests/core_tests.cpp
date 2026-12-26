@@ -16,6 +16,24 @@ int main(){
     static_assert(static_cast<int>(Browser::Edge)==0 && static_cast<int>(Browser::Chrome)==1 && static_cast<int>(Browser::DesktopApp)==2);
     j.browser=Browser::DesktopApp;assert(!ValidJob(j));j.chatUrl=c->canonical;assert(ValidJob(j));
     j.latest=true;assert(ValidJob(j));j.latest=false;
+    // Direct targets without a project page are supported by the native app only.
+    Job direct=j;direct.projectUrl.clear();direct.latest=false;
+    direct.chatUrl=L"https://chatgpt.com/c/abc";
+    for(auto backend:{Browser::Edge,Browser::Chrome,Browser::DesktopApp}){
+        direct.browser=backend;assert(ValidJob(direct)==(backend==Browser::DesktopApp));
+        direct.latest=true;assert(!ValidJob(direct));direct.latest=false;
+    }
+    auto unscoped=ParseUrl(direct.chatUrl);
+    assert(unscoped&&SameDirectConversation(*unscoped,*c));
+    assert(!SameDirectConversation(*c,*unscoped)); // scoped direct must prove membership
+    auto wrong=ParseUrl(L"https://chatgpt.com/c/other");
+    assert(wrong&&!SameDirectConversation(*unscoped,*wrong));
+    assert(!SameDirectConversation(*unscoped,*p));
+    direct.chatUrl=c->canonical;assert(ValidJob(direct));
+    direct.projectUrl=L"invalid";assert(!ValidJob(direct));
+    direct.projectUrl.clear();direct.chatUrl=p->canonical;assert(!ValidJob(direct));
+    direct.chatUrl=L"https://chatgpt.com.evil/c/abc";assert(!ValidJob(direct));
+    direct.chatUrl=unscoped->canonical;direct.task.prompt.clear();assert(!ValidJob(direct));
     j.task.prompt.clear();assert(!ValidJob(j));
     j.state=JobState::Running;RecoverJob(j,100);assert(j.state==JobState::Uncertain);
     j.state=JobState::Pending;j.due=99;RecoverJob(j,100);assert(j.state==JobState::Missed);

@@ -166,8 +166,8 @@ HRESULT DiagnosticSetValue(const Element& edit,const std::wstring& value,Log& lo
     return hr;
 }
 bool SameTarget(const ChatUrl& a,const ChatUrl& b){
-    // Only scoped URLs prove project membership in this experimental route.
-    return SameProject(a,b)&&a.conversation==b.conversation;
+    // An explicitly unscoped direct target requires exact conversation identity; scoped targets still require membership.
+    return b.project.empty()?SameDirectConversation(b,a):SameProject(a,b)&&a.conversation==b.conversation;
 }
 bool IsAppWindow(HWND hwnd){
     if(!IsWindowVisible(hwnd)||GetWindow(hwnd,GW_OWNER))return false;
@@ -687,8 +687,8 @@ struct Desktop {
                 std::this_thread::sleep_for(500ms);matches=findTarget(Scan(root,true,true));
             }}catch(const Failure& f){log.line(f.message);}
         }
-        log.line(L"Exact accessible scoped navigation matches: "+std::to_wstring(matches.size()));
-        Check(matches.size()==1,L"No unique accessible scoped conversation/project link; identity not verified.");
+        log.line(L"Exact accessible target URL matches: "+std::to_wstring(matches.size()));
+        Check(matches.size()==1,L"No unique accessible conversation/project URL; identity not verified. The Windows app may not expose the copied link.");
         Check(Foreground(),L"ChatGPT lost foreground before navigation.");
         // Re-read target evidence on the exact action element, no title-only navigation.
         auto candidate=matches.front();auto confirm=Url(candidate);
@@ -1618,6 +1618,14 @@ struct Desktop {
         return scoped?ManualNavigationEvidence::ScopedUrl:titleMatched?ManualNavigationEvidence::TitleMatched:ManualNavigationEvidence::Clicked;
     }
     ChatUrl ResolveTarget(const Job& job){
+        if(job.projectUrl.empty()&&!job.latest){
+            auto target=ParseUrl(job.chatUrl);
+            Check(target&&!target->conversation.empty(),L"Invalid direct conversation URL.");
+            log.line(L"Resolving direct conversation by exact accessible URL; no project URL required.");
+            Navigate(*target);
+            Check(Current(*target),L"Cannot verify current direct conversation URL.");
+            return *target;
+        }
         const auto project=ProjectPage(job.projectUrl);
         Check(project.has_value(),L"Invalid project URL.");
         log.line(job.latest?L"Resolving latest displayed project conversation.":L"Resolving explicit project conversation.");
@@ -1690,6 +1698,9 @@ struct Desktop {
         return true;
     }
     JobTarget ResolveJobTarget(const Job& job){
+        if(!job.latest&&job.projectUrl.empty()){
+            JobTarget result;result.canonical=ResolveTarget(job);return result;
+        }
         const auto project=ProjectPage(job.projectUrl);
         Check(project.has_value(),L"Invalid project URL.");
         // Specific conversations and legacy jobs without an exact remote
@@ -1892,7 +1903,7 @@ bool VerifyDesktopTarget(const Job& job,std::wstring& message){
             }
             auto edit=d.WaitDiagnosticComposer({},L"target only");
             Check(d.CurrentJobTarget(target)&&d.Foreground()&&edit,L"Conversation or composer not verified.");
-            message=target.canonical?L"Verified scoped conversation and composer. No model change, prompt or Send.":
+            message=target.canonical?L"Verified exact conversation URL and composer. No model change, prompt or Send.":
                 L"Verified native Latest structure, exact document title and composer (not canonical URL). No model change, prompt or Send.";
             ok=true;
         }catch(const Failure& f){log.line(f.message);message=f.message;}
@@ -1914,7 +1925,7 @@ Result RunDesktopJob(const Job& job){
             catch(const Failure& original){
                 // Collect the same bounded diagnostic after failure, but do not
                 // invoke a title candidate, alter settings, or retry the job.
-                try{d.ProbeProjectTitle(job,false);}catch(const Failure& probe){log.line(probe.message);}
+                if(job.latest||!job.projectUrl.empty()){try{d.ProbeProjectTitle(job,false);}catch(const Failure& probe){log.line(probe.message);}}
                 throw original;
             }
             auto edit=d.WaitDiagnosticComposer({},L"scheduled target");
