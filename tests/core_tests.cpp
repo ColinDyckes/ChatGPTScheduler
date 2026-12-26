@@ -32,6 +32,16 @@ int main(){
     assert(DiagnosticTitleMatch(L"  Example  Project\n",L"example project"));
     assert(!DiagnosticTitleMatch(L"Example Project other",L"Example Project"));
     assert(!DiagnosticTitleMatch(L"",L" "));
+    assert(CompareDocumentTitle(L"Example chat",L"Example chat")==DocumentTitleRelation::Exact);
+    assert(CompareDocumentTitle(L" Example  Chat ",L"example chat")==DocumentTitleRelation::Normalized);
+    assert(CompareDocumentTitle(L"Example chat - ChatGPT",L"Example chat")==DocumentTitleRelation::AppSuffix);
+    assert(CompareDocumentTitle(L"Another Example chat",L"Example chat")==DocumentTitleRelation::Different);
+    assert(CompareDocumentTitle(L"Example chat older",L"Example chat")==DocumentTitleRelation::Different);
+    assert(CompareDocumentTitle(L"ChatGPT",L"")==DocumentTitleRelation::Unavailable);
+    assert(CopyConversationLinkLabel(L"Copy Link"));
+    assert(CopyConversationLinkLabel(L"Copy conversation link"));
+    assert(!CopyConversationLinkLabel(L"Share"));
+    assert(!CopyConversationLinkLabel(L"Copy link to shared conversation"));
     assert(std::wstring_view(UrlKind(c->canonical))==L"scoped-conversation");
     assert(std::wstring_view(UrlKind(L"app://private/path"))==L"app-url");
     assert(SafeDiagnosticLabel(L"Select ChatGPT model"));assert(SafeDiagnosticLabel(L"GPT-6.2 Sol Medium"));

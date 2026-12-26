@@ -148,6 +148,23 @@ inline bool DiagnosticTitleMatch(std::wstring_view first,std::wstring_view secon
     auto a=NormalizeDiagnosticTitle(first),b=NormalizeDiagnosticTitle(second);
     return !a.empty()&&a==b;
 }
+// Diagnostic evidence only: no partial-title match can authorise a task.
+// A recognised application suffix is reported separately from equality.
+enum class DocumentTitleRelation { Unavailable, Exact, Normalized, AppSuffix, Different };
+inline DocumentTitleRelation CompareDocumentTitle(std::wstring_view document,std::wstring_view row){
+    const auto a=NormalizeDiagnosticTitle(document),b=NormalizeDiagnosticTitle(row);
+    if(a.empty()||b.empty())return DocumentTitleRelation::Unavailable;
+    if(document==row)return DocumentTitleRelation::Exact;
+    if(a==b)return DocumentTitleRelation::Normalized;
+    for(std::wstring_view suffix:{L" - chatgpt",L" | chatgpt",L" — chatgpt"})
+        if(a.size()>suffix.size()&&a.ends_with(suffix)&&std::wstring_view(a).substr(0,a.size()-suffix.size())==b)
+            return DocumentTitleRelation::AppSuffix;
+    return DocumentTitleRelation::Different;
+}
+inline bool CopyConversationLinkLabel(std::wstring_view name){
+    auto n=NormalizeDiagnosticTitle(name);
+    return n==L"copy link"||n==L"copy conversation link"||n==L"copy chat link";
+}
 // Only diagnostic categories are exported, never the actual document address.
 inline const wchar_t* UrlKind(const std::optional<std::wstring>& value) {
     if(!value)return L"unavailable";
@@ -165,6 +182,7 @@ inline bool SafeDiagnosticLabel(std::wstring_view name) {
     constexpr std::wstring_view labels[]={L"Projects",L"Recents",L"Select ChatGPT model",L"Model selector",L"Reasoning effort",
         L"Send",L"Send message",L"Send prompt",L"ChatGPT",L"Codex",L"Show more",L"New project",L"New chat",
         L"Close sidebar",L"Open sidebar",L"Expand sidebar",L"Minimize",L"Maximize",L"Close",L"Auto",L"Instant",
+        L"Copy link",L"Copy Link",L"Copy conversation link",L"Copy chat link",L"More options",L"Conversation options",L"Chat options",L"More actions",L"Share",
         L"Thinking",L"Pro",L"Fast",L"Standard",L"Extended",L"Low",L"Medium",L"High",L"Extra High",L"Light",L"Lite",
         L"Sol",L"Luna",L"Astra",L"Terra",L"Max",L"Maximum",L"Select model",L"Default",L"Older models",L"Power",L"Configure",L"More models",L"Reasoning",L"Select reasoning effort",L"Chat",L"Work"};
     for(auto s:labels)if(name==s)return true;

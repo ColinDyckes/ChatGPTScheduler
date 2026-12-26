@@ -1352,6 +1352,41 @@ struct Desktop {
             L"; legacy selection="+change(before.legacySelected,after.legacySelected)+
             L"; keyboard focus="+change(before.focused,after.focused));
     }
+    static const wchar_t* TitleRelationLabel(DocumentTitleRelation value){
+        switch(value){
+        case DocumentTitleRelation::Exact:return L"exact";
+        case DocumentTitleRelation::Normalized:return L"normalized equality";
+        case DocumentTitleRelation::AppSuffix:return L"equality after recognized app suffix";
+        case DocumentTitleRelation::Different:return L"different";
+        default:return L"unavailable";
+        }
+    }
+    // Inspect only visible, actionable labels. No clipboard access, menu
+    // activation, Share, Copy link or other command is performed here.
+    void ProbeConversationLinkControls(const Element& row={}){
+        size_t copyLinks=0,shareItems=0,options=0;
+        auto controls=Scan(root,false,true);
+        for(auto& e:controls){
+            const auto type=Type(e);
+            if(!Visible(e)||!Enabled(e)||Sidebar(e)||
+                (type!=UIA_MenuItemControlTypeId&&type!=UIA_ButtonControlTypeId&&type!=UIA_HyperlinkControlTypeId))continue;
+            const auto n=Name(e);
+            if(CopyConversationLinkLabel(n))++copyLinks;
+            if(n==L"Share")++shareItems;
+        }
+        if(row){
+            for(auto& e:Scan(row,false,true)){
+                if(!Visible(e)||!Enabled(e)||Type(e)!=UIA_ButtonControlTypeId)continue;
+                const auto n=Name(e);
+                if(n==L"More options"||n==L"Conversation options"||n==L"Chat options"||n==L"More actions")++options;
+            }
+        }
+        log.line(L"Read-only conversation-menu evidence: visible enabled Copy link labels="+std::to_wstring(copyLinks)+
+            L"; Share labels="+std::to_wstring(shareItems)+L"; target row named options buttons="+
+            (row?std::to_wstring(options):L"not inspected")+L". No commands invoked.");
+        log.line(L"Zero labels with the menu closed is not proof the command is unavailable. Inspect app after 5 seconds with the conversation menu open.");
+    }
+    enum class ManualNavigationEvidence { None, Clicked, TitleMatched, ScopedUrl };
     std::optional<bool> ProjectExpanded(const Element& row){
         std::optional<bool> result;
         if(auto pattern=Pattern<IUIAutomationExpandCollapsePattern>(row,UIA_ExpandCollapsePatternId)){
@@ -1409,8 +1444,8 @@ struct Desktop {
     }
     // Diagnostic-only title/attribute evidence. Even a unique match does not
     // establish project membership; never used to authorize a scheduled Send.
-    void ProbeProjectTitle(const Job& job,bool invoke){
-        if(job.chatgptProjectName.empty()){log.line(L"ChatGPT project name not available in snapshot.");return;}
+    ManualNavigationEvidence ProbeProjectTitle(const Job& job,bool invoke){
+        if(job.chatgptProjectName.empty()){log.line(L"ChatGPT project name not available in snapshot.");return ManualNavigationEvidence::None;}
         auto exact=[&](std::wstring_view name){return name==job.chatgptProjectName;};
         auto normalized=[&](std::wstring_view name){return DiagnosticTitleMatch(name,job.chatgptProjectName);};
         std::vector<Element> matches;
@@ -1419,7 +1454,7 @@ struct Desktop {
             ++sidebarCount;if(exact(Name(e)))matches.push_back(e);
         }
         log.line(L"Visible sidebar buttons: "+std::to_wstring(sidebarCount)+L"; exact configured project-title candidates: "+std::to_wstring(matches.size()));
-        log.line(L"V0.1.18 raw sidebar and IA2 project discovery. No prompt, model or Send.");
+        log.line(L"V0.1.19 raw sidebar and IA2 project discovery. No prompt, model or Send.");
         // The configured title can occur on a text descendant, not on its parent
         // control. Do not log any actual title, URL, identifier or attribute data.
         auto all=Scan(root,true,true);
@@ -1505,7 +1540,7 @@ struct Desktop {
                     L"; Projects headers="+std::to_wstring(budget.projects)+(budget.capped?L" (capped)":L""));
             }
         }
-        if(!invoke||capped||candidates.size()!=1||!Foreground())return;
+        if(!invoke||capped||candidates.size()!=1||!Foreground())return ManualNavigationEvidence::None;
         auto candidate=candidates.front();
         // Require a fresh exact named expandable project, not a matched chat.
         auto freshFolder=[&](){
@@ -1553,9 +1588,21 @@ struct Desktop {
         if(!afterRow)log.line(L"Post-click target row unavailable or changed; selection evidence not available.");
         const auto after=ReadNavigationEvidence(afterRow,L"After conversation click");
         CompareNavigationEvidence(before,after);
+        const auto beforeMatch=CompareDocumentTitle(before.documentName,conversationName);
+        const auto afterMatch=CompareDocumentTitle(after.documentName,conversationName);
+        const bool titleMatched=afterRow&&(afterMatch==DocumentTitleRelation::Exact||
+            afterMatch==DocumentTitleRelation::Normalized||afterMatch==DocumentTitleRelation::AppSuffix);
+        size_t titleRows=0;
+        for(auto& e:Scan(root,true,true))if(Sidebar(e)&&Visible(e)&&Enabled(e)&&
+            !HasExpansionState(e)&&DiagnosticTitleMatch(Name(e),conversationName))++titleRows;
+        log.line(L"Selected first-row title compared with document: before="+std::wstring(TitleRelationLabel(beforeMatch))+
+            L"; after="+TitleRelationLabel(afterMatch)+L"; visible matching sidebar rows="+std::to_wstring(titleRows)+
+            L". Title evidence only; not canonical identity.");
+        ProbeConversationLinkControls(afterRow);
         log.line(L"Post-conversation navigation control view (read-only).");Dump();
-        log.line(target&&wanted&&Current(*target)?L"Scoped conversation URL verified after diagnostic click.":L"Conversation still not URL-verified; no submission authorised.");
-
+        const bool scoped=target&&wanted&&Current(*target);
+        log.line(scoped?L"Scoped conversation URL verified after diagnostic click.":L"Conversation still not URL-verified; no submission authorised.");
+        return scoped?ManualNavigationEvidence::ScopedUrl:titleMatched?ManualNavigationEvidence::TitleMatched:ManualNavigationEvidence::Clicked;
     }
     ChatUrl ResolveTarget(const Job& job){
         const auto project=ProjectPage(job.projectUrl);
@@ -1677,7 +1724,7 @@ bool InspectDesktopApp(std::wstring& message,bool menus,bool composer,bool delay
         bool ok=true;try{
             Check(static_cast<int>(menus)+static_cast<int>(composer)+static_cast<int>(delayed)+static_cast<int>(models)+static_cast<int>(power)<=1,L"Conflicting diagnostic modes.");
             if(delayed){
-                log.line(L"Waiting five seconds for foreground model inspection.");std::this_thread::sleep_for(5s);
+                log.line(L"Waiting five seconds for foreground menu inspection.");std::this_thread::sleep_for(5s);
             }
             Desktop d(log);
             if(power){d.TestSlider();}
@@ -1688,6 +1735,7 @@ bool InspectDesktopApp(std::wstring& message,bool menus,bool composer,bool delay
                 log.line(foreground?L"ChatGPT is foreground at capture.":L"ChatGPT is not foreground at capture; menu may be closed.");
                 log.line(L"*** Foreground control view (read-only).");d.Dump(false,true);
                 log.line(L"*** Foreground raw view (read-only).");d.Dump(true,true);
+                if(foreground)d.ProbeConversationLinkControls();
             }else{d.Dump();if(menus)d.InspectMenus();if(composer)d.TestComposer();}
             message=power?L"Slider popup diagnostic completed; nothing sent. See log for slider availability.\n":models?L"Model discovery completed; original settings restored, nothing sent.\n":delayed?L"Foreground inspection complete; no controls changed.\n":composer?L"Composer test completed; empty draft restored, nothing sent.\n":menus?L"Menu inspection completed; dismiss open menus manually.\n":L"Read-only UIA inspection completed.\n"; }
         catch(const Failure& f){ok=false;log.line(f.message);message=f.message;message+=L"\n";}
@@ -1705,7 +1753,18 @@ bool VerifyDesktopTarget(const Job& job,std::wstring& message){
             ChatUrl target;
             try{target=d.ResolveTarget(job);}
             catch(const Failure& original){
-                if(job.latest){try{d.ProbeProjectTitle(job,true);}catch(const Failure& probe){log.line(probe.message);}}
+                if(job.latest){try{
+                    const auto evidence=d.ProbeProjectTitle(job,true);
+                    if(evidence!=Desktop::ManualNavigationEvidence::None){
+                        message=evidence==Desktop::ManualNavigationEvidence::ScopedUrl?
+                            L"Navigation: scoped URL observed. Run Open target again to verify composer. Nothing sent.":
+                            evidence==Desktop::ManualNavigationEvidence::TitleMatched?
+                            L"Navigation: destination document title matches the first project conversation. Canonical URL not verified; nothing sent.":
+                            L"Navigation: guarded conversation click completed. Destination identity not verified; nothing sent.";
+                        message+=L"\n"+log.path.wstring();
+                        return false; // diagnostic evidence never permits submission
+                    }
+                }catch(const Failure& probe){log.line(probe.message);}}
                 throw original;
             }
             auto edit=d.WaitDiagnosticComposer({},L"target only");
