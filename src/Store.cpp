@@ -2,7 +2,7 @@
 #include <windows.h>
 namespace scheduler {
 namespace {
-constexpr DWORD Magic=0x53434731,Version=3;
+constexpr DWORD Magic=0x53434731,Version=4;
 void Put(CArchive& a,const std::wstring& s){a<<CString(s.c_str());}
 std::wstring Get(CArchive& a){CString s;a>>s;if(s.GetLength()>100000)AfxThrowArchiveException(CArchiveException::badSchema);return std::wstring(s.GetString(),s.GetLength());}
 DWORD Count(CArchive& a,DWORD limit){DWORD n{};a>>n;if(n>limit)AfxThrowArchiveException(CArchiveException::badSchema);return n;}
@@ -36,6 +36,12 @@ bool Store::Load(const std::filesystem::path& path,std::wstring& error){
             j.latest=Count(a,1)!=0;j.browser=LoadBrowser(a);j.task=LoadTask(a);a>>due>>started>>finished;j.due=due;j.started=started;j.finished=finished;
             j.state=static_cast<JobState>(Count(a,static_cast<DWORD>(JobState::Missed)));j.message=Get(a);if(version>=2){ULONGLONG projectId{};a>>projectId;j.projectId=projectId;j.projectName=Get(a);}j.chatgptProjectName=version>=3?Get(a):j.projectName;temp.jobs.push_back(std::move(j));
         }
+        if(version>=4){
+            auto pn=Count(a,5000);
+            for(DWORD i=0;i<pn;++i){auto name=Get(a),url=Get(a);if(!temp.catalog.AddProject(name,url))AfxThrowArchiveException(CArchiveException::badSchema);}
+            auto cn=Count(a,100000);
+            for(DWORD i=0;i<cn;++i){auto name=Get(a),url=Get(a),root=Get(a);if(!temp.catalog.AddChat(name,url,root))AfxThrowArchiveException(CArchiveException::badSchema);}
+        }
         a.Close();f.Close();*this=std::move(temp);return true;
     }catch(CException* e){e->Delete();}catch(...){}
     error=L"Local settings could not be read. Existing data has not been replaced.";return false;
@@ -66,6 +72,10 @@ bool Store::Save(const std::filesystem::path& path,std::wstring& error)const{
             a<<static_cast<ULONGLONG>(j.id);Put(a,j.name);Put(a,j.projectUrl);Put(a,j.chatUrl);a<<static_cast<DWORD>(j.latest)<<static_cast<DWORD>(j.browser);
             SaveTask(a,j.task);a<<static_cast<LONGLONG>(j.due)<<static_cast<LONGLONG>(j.started)<<static_cast<LONGLONG>(j.finished)<<static_cast<DWORD>(j.state);Put(a,j.message);a<<static_cast<ULONGLONG>(j.projectId);Put(a,j.projectName);Put(a,j.chatgptProjectName);
         }
+        a<<static_cast<DWORD>(catalog.projects.size());
+        for(auto const& p:catalog.projects){Put(a,p.name);Put(a,p.url);}
+        a<<static_cast<DWORD>(catalog.chats.size());
+        for(auto const& c:catalog.chats){Put(a,c.name);Put(a,c.url);Put(a,c.projectUrl);}
         a.Close();f.Flush();f.Close();
         if(!MoveFileExW(temp.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH))
             error=L"Could not atomically replace local settings.";

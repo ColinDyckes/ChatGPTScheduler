@@ -248,6 +248,50 @@ inline std::optional<ChatUrl> ProjectPage(std::wstring_view url){
     p->canonical=L"https://chatgpt.com/g/"+p->project+L"/project";
     return p;
 }
+// Private catalogue. Project identity comes from observed scoped URLs, not titles.
+// Unknown project names stay empty; partial imports never erase a known name.
+struct ImportedProject { std::wstring name, url; };
+struct ImportedChat { std::wstring name, url, projectUrl; };
+struct ImportedCatalog {
+    std::vector<ImportedProject> projects;
+    std::vector<ImportedChat> chats;
+    bool AddProject(std::wstring name, std::wstring url) {
+        auto root=ProjectPage(url);
+        if(!root||name.size()>4096||name.find(L'\0')!=name.npos)return false;
+        for(auto& p:projects)if(auto old=ProjectPage(p.url);old&&SameProject(*old,*root)){
+            if(!name.empty()){p.name=std::move(name);p.url=root->canonical;}
+            return true;
+        }
+        if(projects.size()>=5000)return false;
+        projects.push_back({std::move(name),root->canonical});return true;
+    }
+    bool AddChat(std::wstring name,std::wstring url,std::wstring parent={}) {
+        auto u0=ParseUrl(url);
+        if(!u0||u0->conversation.empty()||name.empty()||name.size()>4096||name.find(L'\0')!=name.npos)return false;
+        struct Entry { std::wstring name; ChatUrl url; };
+        auto c=Entry{std::move(name),std::move(*u0)};
+        auto scoped=ProjectPage(c.url.canonical), claimed=ProjectPage(parent);
+        if(!parent.empty()&&(!claimed||(scoped&&!SameProject(*scoped,*claimed))))return false;
+        auto root=scoped?scoped:claimed;
+        for(auto& old:chats)if(auto u=ParseUrl(old.url);u&&u->conversation==c.url.conversation){
+            auto oldRoot=ProjectPage(old.projectUrl);
+            if(oldRoot&&root&&!SameProject(*oldRoot,*root))return false;
+            if(root&&!AddProject(L"",root->canonical))return false;
+            if(root)old.projectUrl=root->canonical;
+            if(!u->project.empty()&&c.url.project.empty())old.name=c.name;
+            else {old.name=c.name;old.url=c.url.canonical;}
+            return true;
+        }
+        if(chats.size()>=100000)return false;
+        if(root&&!AddProject(L"",root->canonical))return false;
+        chats.push_back({c.name,c.url.canonical,root?root->canonical:L""});return true;
+    }
+};
+inline bool InCatalogProject(const ImportedChat& chat,std::wstring_view project){
+    if(project.empty())return true; // None permits any explicitly selected conversation.
+    auto a=ProjectPage(chat.projectUrl),b=ProjectPage(project);
+    return a&&b&&SameProject(*a,*b);
+}
  // Direct mode has no membership constraint beyond any project encoded in the
  // conversation URL itself. An unscoped URL identifies the conversation, not a project.
 inline bool SameDirectConversation(const ChatUrl& wanted,const ChatUrl& actual){
@@ -266,6 +310,12 @@ inline bool ValidJob(const Job& job) {
     auto c=ParseUrl(job.chatUrl);
     // Unscoped links are permitted only after a visible project-page membership check.
     return c && !c->conversation.empty() && (c->project.empty()?job.browser!=Browser::DesktopApp:SameProject(*p,*c));
+}
+// A specific native target is navigated directly only after validating its
+// original scope. Keep a scoped conversation URL intact for runtime verification.
+inline void UseDirectNativeSpecific(Job& job){
+    if(job.browser!=Browser::DesktopApp||job.latest||job.projectUrl.empty())return;
+    if(ValidJob(job))job.projectUrl.clear();
 }
 inline std::optional<int64_t> ParseDelay(std::wstring_view text){
     int n[3]{},part=0,digits=0;for(wchar_t c:text){

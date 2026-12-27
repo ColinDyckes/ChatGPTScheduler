@@ -91,3 +91,27 @@ V0.1.20: Native Latest only now supports structural verification when no scoped 
 V0.1.21: Native Latest title ambiguity is evaluated only in the already verified isolated project container, rather than the whole sidebar. UIA CompareElements must positively identify duplicate representations of one row before merging; distinct same-titled rows within the project (including exposed offscreen rows) still abort. Project name uniqueness remains global. Revalidate the first row, scope, exact document title and UIA identity before and during job execution exactly as before. New diagnostics log scoped row counts, duplicate UIA identities and matching row count. No change to click, slider, draft, Send or canonical resolver. Windows compilation/runtime pending.
 
 V0.1.22: Select **Specific conversation URL**, paste a normal ChatGPT conversation link (including the unscoped /c/ form copied from the Windows app), and leave **Project URL** blank for direct targeting. The private saved local name is still required. This new option is for the native Windows app only. A project-scoped direct link also requires matching project identity. Existing browser and project-based behavior is unchanged. In the Windows app, direct mode can navigate only if the normal accessibility interface exposes a unique matching actionable URL and subsequently a matching current document URL (or it can verify the already-open document URL). No URL handler, hidden app data, title-only inference or browser fallback is assumed. If the app does not expose these identifiers, Open target and scheduled execution stop before modifying model or prompt. Use Open target first; no Send occurs. Latest still requires the project URL and retains the existing structural check.
+
+
+## V0.1.23 — imported targets
+
+Use **File > Import project / conversation JSON** (or **Import JSON** in a task-group tab).
+The Edge exporter schema versions 1 and 2 are accepted. Import is local only:
+duplicate project/conversation IDs merge, known names survive partial exports,
+and existing saved tasks and queued job snapshots are not changed. Unknown
+project names display as Unnamed project with an ID prefix; a later import can
+fill them in. The catalogue is included in state.dat format 4; formats 1–3
+are read and backed up automatically before conversion.
+
+- **Project: None** — select any imported conversation or enter a conversation URL.
+  Latest is not offered. Imported conversation selections use the app-style /c/ID URL when no project is requested. Direct targets without a project require the native Windows app.
+- **Project: imported project** — select Latest (resolved at execution) or a
+  conversation belonging to that project. Selecting a specific scoped conversation
+  in the native app uses direct navigation with its scope intact. An unscoped
+  link cannot prove project membership; select None for a direct unscoped URL.
+- **Enter project name / URL manually** — keeps the original editable project
+  fields, including the exact project title needed by native structural Latest.
+  Enter a conversation URL manually for chats not yet in the imported catalogue.
+- **Open target** verifies navigation without submitting. Target, reasoning,
+  composer and Send checks remain unchanged; an inaccessible exact URL still
+  stops safely. The native app is the default for newly created task groups.

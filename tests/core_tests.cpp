@@ -34,6 +34,30 @@ int main(){
     direct.projectUrl.clear();direct.chatUrl=p->canonical;assert(!ValidJob(direct));
     direct.chatUrl=L"https://chatgpt.com.evil/c/abc";assert(!ValidJob(direct));
     direct.chatUrl=unscoped->canonical;direct.task.prompt.clear();assert(!ValidJob(direct));
+    // Project selection + specific conversation uses the same strict direct
+    // resolver, preserving the scoped conversation and never dropping a mismatch.
+    Job selected=j;selected.latest=false;selected.chatUrl=c->canonical;
+    UseDirectNativeSpecific(selected);assert(selected.projectUrl.empty()&&ValidJob(selected));
+    selected=j;selected.latest=false;selected.chatUrl=L"https://chatgpt.com/g/g-p-other/c/abc";
+    UseDirectNativeSpecific(selected);assert(!selected.projectUrl.empty()&&!ValidJob(selected));
+    selected=j;selected.latest=true;UseDirectNativeSpecific(selected);assert(!selected.projectUrl.empty());
+    ImportedCatalog cat;
+    assert(cat.AddChat(L"Example chat",c->canonical));
+    assert(cat.projects.size()==1&&cat.projects.front().name.empty());
+    assert(cat.AddProject(L"Example project",p->canonical));
+    assert(cat.AddProject(L"",c->canonical)); // partial import cannot remove name
+    assert(cat.projects.size()==1&&cat.projects.front().name==L"Example project");
+    assert(cat.AddChat(L"Renamed chat",L"https://chatgpt.com/c/abc"));
+    assert(cat.chats.size()==1&&cat.chats.front().url==c->canonical);
+    assert(cat.chats.front().name==L"Renamed chat");
+    assert(InCatalogProject(cat.chats.front(),p->canonical));
+    assert(!InCatalogProject(cat.chats.front(),L"https://chatgpt.com/g/g-p-other/project"));
+    assert(!cat.AddChat(L"Conflicting",L"https://chatgpt.com/g/g-p-other/c/abc"));
+    assert(!cat.AddChat(L"Conflicting",c->canonical,L"https://chatgpt.com/g/g-p-other/project"));
+    assert(cat.AddChat(L"No project",L"https://chatgpt.com/c/other"));
+    assert(InCatalogProject(cat.chats.back(),L"")&&!InCatalogProject(cat.chats.back(),p->canonical));
+    assert(!cat.AddChat(L"Invalid",L"https://chatgpt.com.evil/c/other"));
+    assert(cat.chats.size()==2);
     j.task.prompt.clear();assert(!ValidJob(j));
     j.state=JobState::Running;RecoverJob(j,100);assert(j.state==JobState::Uncertain);
     j.state=JobState::Pending;j.due=99;RecoverJob(j,100);assert(j.state==JobState::Missed);
