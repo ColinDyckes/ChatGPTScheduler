@@ -129,3 +129,21 @@ after its single guarded click (UI Automation calls may themselves take time).
 It retains exact title equality and existing structural identity verification.
 Diagnostics distinguish missing/ambiguous document, title relation, foreground
 loss and canonical URL appearance. No second click or fuzzy title fallback.
+
+
+## V0.1.25 — submission verification and startup diagnostics
+
+A successful native Send Invoke remains a one-shot operation. Read-only checks
+compare a pre-send baseline with the verified target after Send. An empty
+composer plus a newly exposed matching explicitly labelled user turn, or a
+newly exposed unique active generation-stop button, can establish Submitted.
+If evidence is incomplete, retain Uncertain; no retry. An approximately ten-second
+observation is not a response-completion timeout: long-running and fast
+responses are both supported in principle. Native UI evidence availability must
+be tested on Windows. Existing navigation, model selection and final guards
+remain in place; the baseline is followed by a fresh guarded pre-Invoke check.
+
+SchedulerUiDiagnostic.txt now records process ID, elapsed milliseconds and
+startup, MDI view, project refresh, timer, worker result and exit phases.
+No startup behavior changes; use the log to distinguish separate launches from
+one process refreshing its lists.

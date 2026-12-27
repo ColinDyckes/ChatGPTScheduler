@@ -42,9 +42,11 @@ bool UiMenuActive(){
         (GetGUIThreadInfo(GetCurrentThreadId(),&info)&&(info.flags&(GUI_INMENUMODE|GUI_SYSTEMMENUMODE|GUI_POPUPMENUMODE)));
 }
 void UiTrace(const char* event){
+    static const auto started=std::chrono::steady_clock::now();
     try{
         std::ofstream out(LocalDirectory()/L"SchedulerUiDiagnostic.txt",std::ios::app);
-        out<<Now()<<" "<<event<<"\n";
+        const auto elapsed=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-started).count();
+        out<<Now()<<" pid="<<GetCurrentProcessId()<<" elapsed_ms="<<elapsed<<" "<<event<<"\n";
     }catch(...){}
 }
 class ProjectView;class MainFrame;
@@ -146,6 +148,7 @@ class ProjectPane:public CDockablePane{
 public:
     void Refresh(){
         if(!tree.GetSafeHwnd())return;
+        UiTrace("Project pane refresh begin");
         const auto selectedJob=SelectedJob();
         std::optional<std::pair<uint64_t,int>> selectedTree;
         auto oldTree=tree.GetSelectedItem();auto oldIndex=oldTree?tree.GetItemData(oldTree):0;
@@ -173,6 +176,7 @@ public:
             if(it->id==selectedJob)jobs.SetItemState(row,LVIS_SELECTED|LVIS_FOCUSED,LVIS_SELECTED|LVIS_FOCUSED);
         }
         jobs.SetRedraw(TRUE);jobs.Invalidate();
+        UiTrace("Project pane refresh end");
     }
     uint64_t SelectedJob()const{
         int row=jobs.GetNextItem(-1,LVNI_SELECTED);return row<0?0:static_cast<uint64_t>(jobs.GetItemData(row));
@@ -253,7 +257,7 @@ class MainFrame:public CMDIFrameWndEx{
 
 public:
     void RefreshPane(){
-        if(MenuActive()){paneRefreshPending=true;return;}
+        if(MenuActive()){UiTrace("Project pane refresh deferred: menu active");paneRefreshPending=true;return;}
         paneRefreshPending=false;pane.Refresh();
     }
     ProjectPane pane;
@@ -282,11 +286,12 @@ protected:
         tabInfo.m_bDocumentMenu=TRUE;
         EnableMDITabbedGroups(TRUE,tabInfo);
         Status(L"Ready — open a project to begin");
-        UiTrace("Scheduler V0.1.24 startup");
-        if(!SetTimer(kSchedulerTimer,500,nullptr))return -1;return 0;
+        UiTrace("Main frame created; starting scheduler timer");
+        if(!SetTimer(kSchedulerTimer,500,nullptr))return -1;UiTrace("Scheduler timer started");return 0;
     }
     afx_msg void OnTimer(UINT_PTR id){
         if(id==kSchedulerTimer){
+            static bool firstTick=true;if(firstTick){firstTick=false;UiTrace("First scheduler timer tick");}
             const bool active=MenuActive();
             if(active!=menuObserved){UiTrace(active?"Menu tracking began":"Menu tracking ended");menuObserved=active;}
             // Do not launch a due job or process any refresh during modal menu tracking.
@@ -443,13 +448,14 @@ class ProjectView:public CScrollView{
         FillConversations(p.latest,p.chatUrl);
     }
     void LoadProject(){
-        auto p=P();if(!ready||!p)return;refreshing=true;
+        auto p=P();if(!ready||!p)return;UiTrace("Project view load begin");refreshing=true;
         Text(name,p->name);Text(chatgptName,p->chatgptProjectName);Text(projectUrl,p->projectUrl);Text(chatUrl,p->chatUrl);
         FillProjects(*p);browser.SetCurSel(static_cast<int>(p->browser));
         when.SetCurSel(p->scheduleMode);Text(delay,p->delay);
         if(p->scheduledDate>0){CTime date(static_cast<__time64_t>(p->scheduledDate));datetime.SetTime(&date);}
         taskIndex=p->selectedTask;LoadTask();refreshing=false;dirty=false;Layout();
         SetStatus(L"Ready. Select a project or None, then a conversation.");
+        UiTrace("Project view load end");
     }
     void ApplyProjectChoice(){
         if(refreshing)return;
@@ -545,6 +551,7 @@ public:
 protected:
     void OnInitialUpdate()override{
         CScrollView::OnInitialUpdate();if(ready)return;
+        UiTrace("MDI view initialization begin");
         LOGFONTW lf{};const UINT dpi=::GetDpiForWindow(m_hWnd);
         lf.lfHeight=-MulDiv(10,static_cast<int>(dpi?dpi:96),72);
         wcscpy_s(lf.lfFaceName,L"Segoe UI");font.CreateFontIndirect(&lf);
@@ -562,6 +569,7 @@ protected:
         AddButton(deleteTask,IDC_DELETE_TASK,L"Delete");AddButton(submit,IDC_SEND,L"Submit now");AddButton(schedule,IDC_SCHEDULE,L"Schedule");
         status.Create(L"Ready",WS_CHILD|WS_VISIBLE,CRect(),this,IDC_STATUS);status.SetFont(&font);
         ready=true;SetScrollSizes(MM_TEXT,CSize(Px(m_hWnd,620),Px(m_hWnd,684)));Layout();LoadProject();
+        UiTrace("MDI view initialization end");
     }
     void OnUpdate(CView*,LPARAM,CObject*)override{LoadProject();}
     void OnDraw(CDC*)override{}
@@ -668,24 +676,31 @@ BEGIN_MESSAGE_MAP(SchedulerApp,CWinAppEx)
 END_MESSAGE_MAP()
 
 BOOL SchedulerApp::InitInstance(){
+    UiTrace("Scheduler V0.1.25 InitInstance begin");
     // Set system-DPI awareness before creating the main window (fixed-DPI desktop).
     ::SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_SYSTEM_AWARE);
     INITCOMMONCONTROLSEX ic{sizeof(ic),ICC_WIN95_CLASSES|ICC_DATE_CLASSES|ICC_STANDARD_CLASSES};InitCommonControlsEx(&ic);
     CWinAppEx::InitInstance();if(!AfxOleInit())return FALSE;
+    UiTrace("MFC and OLE initialized");
     SetRegistryKey(L"ChatGPTScheduler");SetAppID(L"ChatGPTScheduler.Native");
     mutex=CreateMutexW(nullptr,FALSE,L"Local\\ChatGPTSchedulerApp");
-    if(!mutex||GetLastError()==ERROR_ALREADY_EXISTS){Message(L"ChatGPT Scheduler is already running.");return FALSE;}
+    if(!mutex||GetLastError()==ERROR_ALREADY_EXISTS){UiTrace("Single-instance mutex rejected launch");Message(L"ChatGPT Scheduler is already running.");return FALSE;}
     try{statePath=LocalDirectory()/L"state.dat";}catch(...){Message(L"Could not create the private application data directory.");return FALSE;}
-    std::wstring error;if(!store.Load(statePath,error)){Message(error,MB_OK|MB_ICONERROR);return FALSE;}
+    UiTrace("State/catalogue load begin");
+    std::wstring error;if(!store.Load(statePath,error)){UiTrace("State/catalogue load failed");Message(error,MB_OK|MB_ICONERROR);return FALSE;}
+    UiTrace("State/catalogue load end");
     bool recovery=false;
     for(auto& j:store.jobs){auto previous=j.state;RecoverJob(j,Now());recovery|=previous!=j.state;}
     if(recovery&&!Save())return FALSE;
+    UiTrace("Job recovery complete");
     CMFCVisualManager::SetDefaultManager(RUNTIME_CLASS(CMFCVisualManagerWindows));
     docTemplate=new CMultiDocTemplate(IDR_PROJECTTYPE,RUNTIME_CLASS(ProjectDoc),RUNTIME_CLASS(ChildFrame),RUNTIME_CLASS(ProjectView));
     AddDocTemplate(docTemplate);
+    UiTrace("Main frame load begin");
     auto frame=new MainFrame;
     if(!frame->LoadFrame(IDR_MAINFRAME)){delete frame;return FALSE;}
     m_pMainWnd=frame;
+    UiTrace("Main frame load end");
     BYTE* bytes=nullptr;UINT n=0;
     if(GetProfileBinary(L"Window",L"Placement",&bytes,&n)){
         if(n==sizeof(WINDOWPLACEMENT)){auto wp=*reinterpret_cast<WINDOWPLACEMENT*>(bytes);wp.length=sizeof(wp);
@@ -693,9 +708,11 @@ BOOL SchedulerApp::InitInstance(){
         }delete[] bytes;
     }
     frame->ShowWindow(m_nCmdShow);frame->UpdateWindow();
-    if(!store.projects.empty())OpenProject(store.projects.front().id);return TRUE;
+    UiTrace("Main frame shown");
+    if(!store.projects.empty()){UiTrace("Initial project open begin");OpenProject(store.projects.front().id);UiTrace("Initial project open end");}
+    UiTrace("InitInstance complete");return TRUE;
 }
-int SchedulerApp::ExitInstance(){if(mutex)CloseHandle(mutex);return CWinAppEx::ExitInstance();}
+int SchedulerApp::ExitInstance(){UiTrace("Scheduler ExitInstance");if(mutex)CloseHandle(mutex);return CWinAppEx::ExitInstance();}
 bool SchedulerApp::Save(bool notify){
     std::wstring error;if(store.Save(statePath,error))return true;if(notify)Message(error,MB_OK|MB_ICONERROR);return false;
 }
@@ -815,7 +832,7 @@ void SchedulerApp::Pump(){
         Result result{JobState::Uncertain,L"Unexpected worker failure; inspect chat before retrying."};
         try{result=running.get();}catch(...){}
         for(auto& j:store.jobs)if(j.id==runningId){j.state=result.state;j.message=result.message;j.finished=Now();break;}
-        runningId=0;bool saved=Save(false);Refresh();frame->Status(saved?result.message:L"Execution finished, but status could not be persisted; inspect chat.");return;
+        runningId=0;UiTrace("Worker result received");bool saved=Save(false);Refresh();frame->Status(saved?result.message:L"Execution finished, but status could not be persisted; inspect chat.");return;
     }
     auto it=store.jobs.end();for(auto i=store.jobs.begin();i!=store.jobs.end();++i)if(i->state==JobState::Pending&&i->due<=Now()&&(it==store.jobs.end()||i->due<it->due))it=i;
     if(it==store.jobs.end())return;
@@ -860,7 +877,7 @@ void SchedulerApp::DeleteProject(uint64_t id){
     }
     Refresh();
 }
-void SchedulerApp::About(){Message(L"ChatGPT Scheduler 0.1.24\nNative C++20 / MFC MDI.\nIsolated Edge/Chrome and experimental ChatGPT Windows app UI Automation.\nNo credentials stored by the scheduler.");}
+void SchedulerApp::About(){Message(L"ChatGPT Scheduler 0.1.25\nNative C++20 / MFC MDI.\nIsolated Edge/Chrome and experimental ChatGPT Windows app UI Automation.\nNo credentials stored by the scheduler.");}
 void SchedulerApp::InspectApp(){AppDiagnostic(false,false);}
 void SchedulerApp::InspectAppDelayed(){
     if(AfxMessageBox(L"After clicking OK, switch to ChatGPT and open the conversation options menu, model slider or model list within five seconds. Leave it open while the read-only inspection runs. Do not select a menu command.",MB_OKCANCEL|MB_ICONINFORMATION)==IDOK)AppDiagnostic(false,false,true);

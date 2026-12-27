@@ -92,6 +92,21 @@ inline bool ComposerEvidence(const std::optional<std::wstring>& value,
     return !expected.empty() || (value && value->empty()) || (legacy && legacy->empty());
 }
 
+// Read-only submission evidence. A successful Invoke is not a delivery
+// receipt. Require the verified target and an emptied composer plus either
+// a newly exposed matching user turn or a newly active generation control.
+struct SubmissionEvidence {
+    bool targetVerified=false, composerEmpty=false;
+    std::optional<size_t> matchingUserTurns, stopControls;
+};
+inline bool SubmissionConfirmed(const SubmissionEvidence& before,const SubmissionEvidence& after){
+    if(!before.targetVerified||!after.targetVerified||!after.composerEmpty)return false;
+    const bool newTurn=before.matchingUserTurns&&after.matchingUserTurns&&
+        *after.matchingUserTurns>*before.matchingUserTurns;
+    const bool newGeneration=before.stopControls&&after.stopControls&&
+        *before.stopControls==0&&*after.stopControls==1;
+    return newTurn||newGeneration;
+}
 inline bool Equal(std::wstring_view a, std::wstring_view b) { return a == b; }
 inline bool SafeSegment(std::wstring_view s) {
     return !s.empty() && std::all_of(s.begin(), s.end(), [](wchar_t c) {

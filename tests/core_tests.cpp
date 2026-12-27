@@ -120,6 +120,16 @@ int main(){
     assert(SafeDiagnosticLabel(L"6.2 Sol Medium"));assert(SafeDiagnosticLabel(L"6.3 Astra Light"));
     assert(!SafeDiagnosticLabel(L"Private Terra project"));
     assert(!SafeDiagnosticLabel(L"Private chat title or transcript"));assert(!SafeDiagnosticLabel(L"123456789"));assert(!SafeDiagnosticLabel(L"https://chatgpt.com/c/secret"));
+    // Submission is acceptance evidence, not response completion.
+    SubmissionEvidence before{true,false,2,0},after{true,true,3,0};
+    assert(SubmissionConfirmed(before,after)); // Instant response already finished
+    after={true,true,2,1};assert(SubmissionConfirmed(before,after)); // still generating
+    after={true,true,2,0};assert(!SubmissionConfirmed(before,after)); // empty alone
+    after={true,false,3,1};assert(!SubmissionConfirmed(before,after)); // draft remains
+    after={false,true,3,1};assert(!SubmissionConfirmed(before,after)); // wrong target
+    after={true,true,2,1};before.stopControls=1;assert(!SubmissionConfirmed(before,after)); // prior generation
+    before={true,false,{},{} };assert(!SubmissionConfirmed(before,after)); // unknown baseline
+    before={false,false,2,0};assert(!SubmissionConfirmed(before,after));
     // Diagnostic-only composer evidence: never ignore genuine whitespace drafts.
     const std::wstring sample=L"Scheduler diagnostic draft (not submitted)";
     assert(ComposerEvidence(L"", L"", L"", L""));

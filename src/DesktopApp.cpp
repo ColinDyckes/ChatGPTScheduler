@@ -1773,6 +1773,88 @@ struct Desktop {
         log.line(L"Resolved native Latest using exact structural evidence, not canonical URL.");
         return result;
     }
+    // User-turn evidence comes only from an explicitly labelled accessibility
+    // heading and its immediate enclosing turn, not arbitrary transcript text.
+    bool TurnHeading(const Element& e){
+        if(Type(e)!=UIA_TextControlTypeId)return false;
+        VARIANT v;VariantInit(&v);
+        HRESULT hr=e->GetCurrentPropertyValue(UIA_HeadingLevelPropertyId,&v);
+        bool heading=SUCCEEDED(hr)&&v.vt==VT_I4&&v.lVal>=HeadingLevel1&&v.lVal<=HeadingLevel9;
+        VariantClear(&v);return heading;
+    }
+    std::optional<size_t> MatchingUserTurns(std::wstring_view prompt){
+        try{
+            auto main=MainContent();
+            ComPtr<IUIAutomationTreeWalker> walker;
+            Check(SUCCEEDED(automation->get_RawViewWalker(walker.GetAddressOf()))&&walker,L"Submission: raw walker unavailable.");
+            auto nodes=Scan(main,true,true);
+            std::vector<Element> scopes;
+            size_t headings=0,matches=0;
+            for(auto& e:nodes){
+                if(Type(e)!=UIA_TextControlTypeId||Name(e)!=L"You said:"||!TurnHeading(e))continue;
+                ++headings;
+                Element parent;
+                Check(SUCCEEDED(walker->GetParentElement(e.Get(),parent.GetAddressOf()))&&parent,L"Submission: user turn parent unavailable.");
+                if(SameElement(parent,main)||std::any_of(scopes.begin(),scopes.end(),[&](const auto& x){return SameElement(x,parent);}))continue;
+                scopes.push_back(parent);
+                auto children=Scan(parent,true,true);
+                size_t roleHeadings=0,exact=0;
+                for(auto& child:children){
+                    if(Type(child)!=UIA_TextControlTypeId)continue;
+                    auto label=Name(child);
+                    if((label==L"You said:"||label==L"ChatGPT said:")&&TurnHeading(child))++roleHeadings;
+                    else if(label==prompt)++exact;
+                }
+                if(roleHeadings==1&&exact>0)++matches;
+            }
+            log.line(L"Submission: explicit user headings="+std::to_wstring(headings)+L"; matching user turns="+std::to_wstring(matches));
+            return matches;
+        }catch(const Failure& f){log.line(f.message);return {};}
+    }
+    SubmissionEvidence ReadSubmissionEvidence(const JobTarget& target,const Element& original,
+                                               std::wstring_view prompt,bool after){
+        SubmissionEvidence result;
+        if(!Foreground()||!CurrentJobTarget(target))return result;
+        result.targetVerified=true;
+        // Read only. Never set focus, edit the composer, or press controls here.
+        try{
+            size_t stops=0;
+            for(auto& e:Scan(root))if(Visible(e)&&Enabled(e)&&Type(e)==UIA_ButtonControlTypeId){
+                auto label=Name(e);
+                if(label==L"Stop generating"||label==L"Stop streaming"||label==L"Stop response")++stops;
+            }
+            result.stopControls=stops;
+            log.line(L"Submission: visible enabled generation-stop controls="+std::to_wstring(stops));
+        }catch(const Failure& f){log.line(f.message);}
+        result.matchingUserTurns=MatchingUserTurns(prompt);
+        if(after){
+            if(auto edit=DiagnosticComposerOnce(original,false)){
+                auto reads=ReadComposer(edit,log,L"submission readback");
+                result.composerEmpty=reads.value&&reads.legacy&&reads.text&&reads.Is(L"");
+            }
+        }
+        // Sample the same target again after the read-only scan.
+        result.targetVerified=Foreground()&&CurrentJobTarget(target);
+        log.line(L"Submission: target verified="+std::to_wstring(result.targetVerified)+
+                 L"; composer empty="+std::to_wstring(result.composerEmpty));
+        return result;
+    }
+    bool VerifySubmission(const JobTarget& target,const Element& original,std::wstring_view prompt,
+                          const SubmissionEvidence& before){
+        if(!before.targetVerified)return false;
+        const auto deadline=std::chrono::steady_clock::now()+10s;
+        for(int sample=0;sample<5&&std::chrono::steady_clock::now()<deadline;++sample){
+            std::this_thread::sleep_for(250ms);
+            auto now=ReadSubmissionEvidence(target,original,prompt,true);
+            if(!now.targetVerified)return false;
+            if(SubmissionConfirmed(before,now)){
+                log.line(L"Submission verified by empty composer and new user-turn or active generation evidence. Response completion not monitored.");
+                return true;
+            }
+        }
+        log.line(L"Submission evidence incomplete; no retry.");
+        return false;
+    }
     void DiscoverModels(){
         log.line(L"*** Model discovery. No prompt insertion or Send.");
         auto initialMenu=WaitForModelPopup();
@@ -1963,10 +2045,23 @@ Result RunDesktopJob(const Job& job){
                 L"Final target, mode, prompt or Send not verified; draft left unsent.");
             auto freshSend=d.Unique(d.Scan(d.root),[](auto& e){auto n=Name(e);return Type(e)==UIA_ButtonControlTypeId&&(n==L"Send prompt"||n==L"Send message"||n==L"Send");});
             Check(d.SameElement(send,freshSend)&&d.CurrentJobTarget(target)&&d.Foreground(),L"Send or target changed; draft left unsent.");
-            // Mark before invoking, never repeat after this point. UIA cannot yet reliably prove delivery.
+            // Capture pre-send evidence before the single Invoke, then retain
+            // the same final guards after the extra read-only observation.
+            SubmissionEvidence baseline;
+            try{baseline=d.ReadSubmissionEvidence(target,final,job.task.prompt,false);}
+            catch(const Failure& f){log.line(f.message);}
+            auto checked=d.WaitDiagnosticComposer(final,L"scheduled pre-Invoke recheck");
+            auto checkedSend=d.Unique(d.Scan(d.root),[](auto& e){auto n=Name(e);return Type(e)==UIA_ButtonControlTypeId&&(n==L"Send prompt"||n==L"Send message"||n==L"Send");});
+            Check(d.SameElement(send,checkedSend)&&d.SelectedDefaultSlider(checked,*wanted)&&
+                ReadComposer(checked,log,L"scheduled pre-Invoke recheck").Is(job.task.prompt)&&
+                d.DiagnosticSendState(true)&&d.CurrentJobTarget(target)&&d.Foreground(),
+                L"Target, prompt, mode or Send changed during baseline observation; draft left unsent.");
+            // Mark before invoking, never repeat after this point.
             log.line(L"Attempting one Send Invoke; no auto retry.");
             attempted=true;HRESULT hr=invoke->Invoke();
-            log.line(SUCCEEDED(hr)?L"Send Invoke returned success; delivery not verified.":L"Send Invoke failed; delivery uncertain.");
+            log.line(SUCCEEDED(hr)?L"Send Invoke returned success; checking read-only submission evidence.":L"Send Invoke failed; delivery uncertain.");
+            if(SUCCEEDED(hr)&&d.VerifySubmission(target,checked,job.task.prompt,baseline))
+                return {JobState::Submitted,L"App submission verified. Response completion not monitored; never retried."};
             return {JobState::Uncertain,L"App Send attempted once. Inspect the conversation; delivery not verified and never retried."};
         }catch(const Failure& f){log.line(f.message);return {attempted?JobState::Uncertain:JobState::Failed,f.message};}
     }catch(...){return {attempted?JobState::Uncertain:JobState::Failed,L"App automation failed; inspect local diagnostic. No automatic retry."};}
