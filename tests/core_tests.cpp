@@ -58,6 +58,21 @@ int main(){
     assert(InCatalogProject(cat.chats.back(),L"")&&!InCatalogProject(cat.chats.back(),p->canonical));
     assert(!cat.AddChat(L"Invalid",L"https://chatgpt.com.evil/c/other"));
     assert(cat.chats.size()==2);
+    assert(cat.AddChat(L"Second example",L"https://chatgpt.com/g/g-p-0123456789abcdef0123456789abcdef-renamed/c/second"));
+    assert(cat.AddChat(L"Unnamed chat",L"https://chatgpt.com/g/g-p-other/c/third"));
+    assert(cat.AddChat(L"Same title",L"https://chatgpt.com/g/g-p-another/c/fourth"));
+    assert(cat.AddProject(L"Example project",L"https://chatgpt.com/g/g-p-another/project"));
+    auto groups=GroupCatalogChats(cat);
+    assert(groups.size()==4);
+    assert(groups[0].projectId==L"g-p-0123456789abcdef0123456789abcdef");
+    assert(groups[0].chats.size()==2&&groups[0].chats[0]==0&&groups[0].chats[1]==2);
+    assert(groups[1].projectId==L"g-p-another"&&groups[1].chats[0]==4);
+    assert(groups[2].projectId==L"g-p-other"&&groups[2].label.starts_with(L"Unnamed project"));
+    assert(groups[3].projectId.empty()&&groups[3].chats[0]==1);
+    assert(cat.AddProject(L"Known now",L"https://chatgpt.com/g/g-p-other/project"));
+    groups=GroupCatalogChats(cat);
+    assert(groups[2].label.starts_with(L"Known now")&&groups[2].chats[0]==3);
+
     j.task.prompt.clear();assert(!ValidJob(j));
     j.state=JobState::Running;RecoverJob(j,100);assert(j.state==JobState::Uncertain);
     j.state=JobState::Pending;j.due=99;RecoverJob(j,100);assert(j.state==JobState::Missed);

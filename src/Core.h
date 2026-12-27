@@ -6,6 +6,7 @@
 #include <vector>
 #include <algorithm>
 #include <cmath>
+#include <map>
 
 namespace scheduler {
 enum class Browser : int { Edge, Chrome, DesktopApp };
@@ -120,17 +121,17 @@ inline std::optional<ChatUrl> ParseUrl(std::wstring_view full) {
     } else return {};
     return u;
 }
-inline bool SameProject(const ChatUrl& a,const ChatUrl& b) {
+inline std::wstring_view ProjectIdentity(std::wstring_view s) {
     // The immutable g-p- + 32 hex identifier may be followed by a display slug.
-    auto key=[](std::wstring_view s) {
         if(s.size()>=36 && s.starts_with(L"g-p-")) {
             auto id=s.substr(4,32);
             if(std::all_of(id.begin(),id.end(),[](wchar_t c){return (c>=L'0'&&c<=L'9')||(c>=L'a'&&c<=L'f')||(c>=L'A'&&c<=L'F');})
                && (s.size()==36 || s[36]==L'-')) return s.substr(0,36);
         }
         return s;
-    };
-    return !a.project.empty() && !b.project.empty() && key(a.project)==key(b.project);
+}
+inline bool SameProject(const ChatUrl& a,const ChatUrl& b) {
+    return !a.project.empty() && !b.project.empty() && ProjectIdentity(a.project)==ProjectIdentity(b.project);
 }
 // Case-insensitive ASCII and collapsed whitespace for diagnostic title
 // matching only (never an identity assertion or permission to send).
@@ -291,6 +292,34 @@ inline bool InCatalogProject(const ImportedChat& chat,std::wstring_view project)
     if(project.empty())return true; // None permits any explicitly selected conversation.
     auto a=ProjectPage(chat.projectUrl),b=ProjectPage(project);
     return a&&b&&SameProject(*a,*b);
+}
+// Presentation only: group by verified catalogue membership, never by title.
+struct CatalogGroup {
+    std::wstring projectId, label;
+    std::vector<size_t> chats;
+};
+inline std::vector<CatalogGroup> GroupCatalogChats(const ImportedCatalog& catalog) {
+    std::map<std::wstring,CatalogGroup> groups;
+    for(const auto& p:catalog.projects)if(auto u=ProjectPage(p.url)){
+        std::wstring id(ProjectIdentity(u->project));
+        groups.try_emplace(id,CatalogGroup{id,(p.name.empty()?L"Unnamed project":p.name)+L" ["+id.substr(4,8)+L"]",{}});
+    }
+    for(size_t i=0;i<catalog.chats.size();++i){
+        const auto& c=catalog.chats[i];auto u=ParseUrl(c.url);
+        if(!u||u->conversation.empty())continue;
+        auto root=ProjectPage(c.projectUrl);
+        std::wstring id=root?std::wstring(ProjectIdentity(root->project)):L"";
+        auto& g=groups.try_emplace(id,CatalogGroup{id,id.empty()?L"Unassigned conversations":L"Unnamed project ["+id.substr(4,8)+L"]",{}}).first->second;
+        g.chats.push_back(i);
+    }
+    std::vector<CatalogGroup> result;
+    for(auto& [id,g]:groups)if(!g.chats.empty())result.push_back(std::move(g));
+    std::sort(result.begin(),result.end(),[](const auto& a,const auto& b){
+        if(a.projectId.empty()!=b.projectId.empty())return !a.projectId.empty();
+        if(a.label!=b.label)return a.label<b.label;
+        return a.projectId<b.projectId;
+    });
+    return result;
 }
  // Direct mode has no membership constraint beyond any project encoded in the
  // conversation URL itself. An unscoped URL identifies the conversation, not a project.

@@ -282,7 +282,7 @@ protected:
         tabInfo.m_bDocumentMenu=TRUE;
         EnableMDITabbedGroups(TRUE,tabInfo);
         Status(L"Ready — open a project to begin");
-        UiTrace("Scheduler V0.1.23 startup");
+        UiTrace("Scheduler V0.1.24 startup");
         if(!SetTimer(kSchedulerTimer,500,nullptr))return -1;return 0;
     }
     afx_msg void OnTimer(UINT_PTR id){
@@ -326,6 +326,8 @@ class ProjectView:public CScrollView{
     CEdit name,chatgptName,projectUrl,chatUrl,taskName,prompt,delay;
     CComboBox target,projectChoice,browser,task,model,effort,when;
     bool hasLatest=false;
+    int lastConversationSelection=0;
+    static constexpr DWORD_PTR kConversationHeading=static_cast<DWORD_PTR>(-2);
     CDateTimeCtrl datetime;
     CButton saveProject,openBrowser,newTask,saveTask,deleteTask,submit,schedule,importJson;
     int taskIndex=0;
@@ -400,16 +402,26 @@ class ProjectView:public CScrollView{
         int selected=latest&&hasLatest?0:manual;
         const auto root=Get(projectUrl);
         const auto wanted=ParseUrl(url);
-        for(size_t i=0;i<app.store.catalog.chats.size();++i){
+        auto addChat=[&](size_t i,bool grouped){
             const auto& c=app.store.catalog.chats[i];
-            if(projectChoice.GetCurSel()!=0&&!InCatalogProject(c,root))continue;
-            auto u=ParseUrl(c.url);if(!u)continue;
+            auto u=ParseUrl(c.url);if(!u)return;
             // Include an ID suffix to distinguish duplicate conversation titles.
-            auto label=c.name+L" ["+u->conversation.substr(0,8)+L"]";
-            int row=target.AddString(Cs(label));if(row<0)continue;
+            auto label=(grouped?L"    ":L"")+c.name+L" ["+u->conversation.substr(0,8)+L"]";
+            int row=target.AddString(Cs(label));if(row<0)return;
             target.SetItemData(row,static_cast<DWORD_PTR>(i));
             if(!latest&&wanted&&wanted->conversation==u->conversation&&(wanted->project==u->project||(!hasLatest&&wanted->project.empty())))selected=row;
+        };
+        if(!hasLatest){
+            for(const auto& group:GroupCatalogChats(app.store.catalog)){
+                int heading=target.AddString(Cs(L"— "+group.label+L" —"));
+                if(heading>=0)target.SetItemData(heading,kConversationHeading);
+                for(auto i:group.chats)addChat(i,true);
+            }
+        }else{
+            for(size_t i=0;i<app.store.catalog.chats.size();++i)
+                if(InCatalogProject(app.store.catalog.chats[i],root))addChat(i,false);
         }
+        lastConversationSelection=selected;
         target.SetCurSel(selected);Text(chatUrl,url);
         refreshing=previous;
     }
@@ -455,6 +467,19 @@ class ProjectView:public CScrollView{
     void ApplyConversationChoice(){
         if(refreshing)return;
         int selected=target.GetCurSel(),manual=hasLatest?1:0;
+        // Headings have no target identity. Clicking one retains the previous
+        // valid choice; arrow navigation skips it to the adjacent chat.
+        if(selected>manual&&target.GetItemData(selected)==kConversationHeading){
+            int direction=(::GetKeyState(VK_DOWN)&0x8000)?1:(::GetKeyState(VK_UP)&0x8000)?-1:0;
+            int next=selected+direction;
+            if(!direction||next<0||next>=target.GetCount()||
+                (next>manual&&target.GetItemData(next)==kConversationHeading)){
+                target.SetCurSel(lastConversationSelection);return;
+            }
+            selected=next;target.SetCurSel(selected);
+        }
+        if(selected<0){target.SetCurSel(lastConversationSelection);return;}
+        lastConversationSelection=selected;
         if(selected>manual){
             auto i=target.GetItemData(selected);
             if(i<app.store.catalog.chats.size()){
@@ -835,7 +860,7 @@ void SchedulerApp::DeleteProject(uint64_t id){
     }
     Refresh();
 }
-void SchedulerApp::About(){Message(L"ChatGPT Scheduler 0.1.23\nNative C++20 / MFC MDI.\nIsolated Edge/Chrome and experimental ChatGPT Windows app UI Automation.\nNo credentials stored by the scheduler.");}
+void SchedulerApp::About(){Message(L"ChatGPT Scheduler 0.1.24\nNative C++20 / MFC MDI.\nIsolated Edge/Chrome and experimental ChatGPT Windows app UI Automation.\nNo credentials stored by the scheduler.");}
 void SchedulerApp::InspectApp(){AppDiagnostic(false,false);}
 void SchedulerApp::InspectAppDelayed(){
     if(AfxMessageBox(L"After clicking OK, switch to ChatGPT and open the conversation options menu, model slider or model list within five seconds. Leave it open while the read-only inspection runs. Do not select a menu command.",MB_OKCANCEL|MB_ICONINFORMATION)==IDOK)AppDiagnostic(false,false,true);

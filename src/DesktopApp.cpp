@@ -1747,14 +1747,27 @@ struct Desktop {
             L"Structural Latest: destination already has matching title but selection is not proven; start from a different conversation.");
         log.line(L"Structural Latest: clicking first verified conversation; no settings or draft yet.");
         ClickSidebarDiagnostic(result.row,[&](){auto f=StructuralFolder(result.projectName);auto r=FirstProjectConversation(f);VerifyStructuralRow(result,f,r);return r;});
-        std::this_thread::sleep_for(1000ms);
-        auto refreshedFolder=StructuralFolder(result.projectName);
-        auto refreshedRow=FirstProjectConversation(refreshedFolder);
-        VerifyStructuralRow(result,refreshedFolder,refreshedRow);
-        auto after=ReadNavigationEvidence(refreshedRow,L"Structural Latest after click");
+        // Read-only settle window: never click again, accept a fuzzy title,
+        // or fall back after canonical evidence. Recheck identity each sample.
+        const auto deadline=std::chrono::steady_clock::now()+8s;
+        NavigationEvidence after;
+        do {
+            std::this_thread::sleep_for(250ms);
+            Check(GetForegroundWindow()==window,L"Structural Latest: foreground lost while awaiting destination.");
+            auto refreshedFolder=StructuralFolder(result.projectName);
+            auto refreshedRow=FirstProjectConversation(refreshedFolder);
+            VerifyStructuralRow(result,refreshedFolder,refreshedRow);
+            after=ReadNavigationEvidence(refreshedRow,L"Structural Latest waiting for destination");
+            Check(!after.url,L"Structural Latest: destination canonical URL appeared; stopped without downgrade.");
+            const auto relation=CompareDocumentTitle(after.documentName,result.conversationName);
+            log.line(L"Structural Latest: destination title relation="+std::wstring(TitleRelationLabel(relation)));
+            if(after.documents==1&&after.document&&
+                StructuralLatestTitleEvidence(before.documentName,after.documentName,result.conversationName,positiveSelection))break;
+        }while(std::chrono::steady_clock::now()<deadline);
         CompareNavigationEvidence(before,after);
-        Check(after.documents==1&&after.document&&StructuralLatestTitleEvidence(before.documentName,after.documentName,result.conversationName,positiveSelection)&&
-            !after.url,L"Structural Latest: destination exact title not verified or canonical URL appeared; stopped.");
+        Check(after.documents==1&&after.document,L"Structural Latest: destination document missing or ambiguous after settle timeout.");
+        Check(StructuralLatestTitleEvidence(before.documentName,after.documentName,result.conversationName,positiveSelection),
+            L"Structural Latest: exact destination title not verified after settle timeout.");
         result.document=after.document;
         Check(CurrentJobTarget(result),L"Structural Latest: initial proof not stable.");
         log.line(L"Resolved native Latest using exact structural evidence, not canonical URL.");

@@ -115,3 +115,17 @@ are read and backed up automatically before conversion.
 - **Open target** verifies navigation without submitting. Target, reasoning,
   composer and Send checks remain unchanged; an inaccessible exact URL still
   stops safely. The native app is the default for newly created task groups.
+
+
+## V0.1.24 — grouped conversations and native Latest settling
+
+With Project set to None, imported conversations are grouped by catalogue project identity.
+Known project names and unknown-project ID prefixes label the groups; unassigned
+conversations appear last. Headings do not become targets. Direct URL selection
+and project-specific filtering retain their previous semantics.
+
+Native Latest now polls read-only destination evidence for up to eight seconds
+after its single guarded click (UI Automation calls may themselves take time).
+It retains exact title equality and existing structural identity verification.
+Diagnostics distinguish missing/ambiguous document, title relation, foreground
+loss and canonical URL appearance. No second click or fuzzy title fallback.
