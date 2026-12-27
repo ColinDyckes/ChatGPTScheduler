@@ -120,6 +120,16 @@ int main(){
     assert(SafeDiagnosticLabel(L"6.2 Sol Medium"));assert(SafeDiagnosticLabel(L"6.3 Astra Light"));
     assert(!SafeDiagnosticLabel(L"Private Terra project"));
     assert(!SafeDiagnosticLabel(L"Private chat title or transcript"));assert(!SafeDiagnosticLabel(L"123456789"));assert(!SafeDiagnosticLabel(L"https://chatgpt.com/c/secret"));
+    // Transcript comparison only: exact full strings, including case and punctuation.
+    assert(CompareSubmissionText(L"Test command.",L"Test command.")==SubmissionTextMatch::Exact);
+    assert(CompareSubmissionText(L"Test command.",L" \r\nTest\u00a0\tcommand.\n")==SubmissionTextMatch::Whitespace);
+    assert(CompareSubmissionText(L"Test command.",L"Test\u202fcommand.")==SubmissionTextMatch::Whitespace);
+    assert(CompareSubmissionText(L"Test command.",L"test command.")==SubmissionTextMatch::None);
+    assert(CompareSubmissionText(L"Test command.",L"Test command")==SubmissionTextMatch::None);
+    assert(CompareSubmissionText(L"Test command.",L"Previous Test command.")==SubmissionTextMatch::None);
+    assert(CompareSubmissionText(L"Test command.",L"Testcommand.")==SubmissionTextMatch::None);
+    assert(CompareSubmissionText(L" ",L"\n")==SubmissionTextMatch::None);
+    assert(NormalizeSubmissionText(L"  Test   command.  ")==L"Test command.");
     // Submission is acceptance evidence, not response completion.
     SubmissionEvidence before{true,false,2,0},after{true,true,3,0};
     assert(SubmissionConfirmed(before,after)); // Instant response already finished

@@ -1773,8 +1773,9 @@ struct Desktop {
         log.line(L"Resolved native Latest using exact structural evidence, not canonical URL.");
         return result;
     }
-    // User-turn evidence comes only from an explicitly labelled accessibility
-    // heading and its immediate enclosing turn, not arbitrary transcript text.
+    // Scope text evidence to a single explicitly labelled user turn. The
+    // immediate raw parent may contain only the heading; allow a few enclosing
+    // wrappers, stopping before main content or any other turn/editor.
     bool TurnHeading(const Element& e){
         if(Type(e)!=UIA_TextControlTypeId)return false;
         VARIANT v;VariantInit(&v);
@@ -1788,26 +1789,59 @@ struct Desktop {
             ComPtr<IUIAutomationTreeWalker> walker;
             Check(SUCCEEDED(automation->get_RawViewWalker(walker.GetAddressOf()))&&walker,L"Submission: raw walker unavailable.");
             auto nodes=Scan(main,true,true);
-            std::vector<Element> scopes;
-            size_t headings=0,matches=0;
+            size_t headings=0,matches=0,exactMatches=0,whitespaceMatches=0,fragmentMatches=0;
+            const auto expected=NormalizeSubmissionText(prompt);
             for(auto& e:nodes){
                 if(Type(e)!=UIA_TextControlTypeId||Name(e)!=L"You said:"||!TurnHeading(e))continue;
                 ++headings;
-                Element parent;
-                Check(SUCCEEDED(walker->GetParentElement(e.Get(),parent.GetAddressOf()))&&parent,L"Submission: user turn parent unavailable.");
-                if(SameElement(parent,main)||std::any_of(scopes.begin(),scopes.end(),[&](const auto& x){return SameElement(x,parent);}))continue;
-                scopes.push_back(parent);
-                auto children=Scan(parent,true,true);
-                size_t roleHeadings=0,exact=0;
-                for(auto& child:children){
-                    if(Type(child)!=UIA_TextControlTypeId)continue;
-                    auto label=Name(child);
-                    if((label==L"You said:"||label==L"ChatGPT said:")&&TurnHeading(child))++roleHeadings;
-                    else if(label==prompt)++exact;
+                Element scope=e;
+                for(int depth=1;depth<=3;++depth){
+                    Element parent;
+                    Check(SUCCEEDED(walker->GetParentElement(scope.Get(),parent.GetAddressOf()))&&parent,L"Submission: user turn parent unavailable.");
+                    if(SameElement(parent,main)||SameElement(parent,root))break;
+                    scope=parent;
+                    if(Type(scope)==UIA_DocumentControlTypeId||Type(scope)==UIA_EditControlTypeId)break;
+                    auto children=Scan(scope,true,true);
+                    size_t roles=0,candidates=0,nearestLength=0,nearestNormalized=0;
+                    size_t nearestDelta=static_cast<size_t>(-1);
+                    bool ownHeading=false,unsafe=false;
+                    SubmissionTextMatch best=SubmissionTextMatch::None;
+                    std::wstring joined;
+                    for(auto& child:children){
+                        auto type=Type(child);
+                        if(type==UIA_EditControlTypeId||type==UIA_DocumentControlTypeId){unsafe=true;break;}
+                        if(type!=UIA_TextControlTypeId)continue;
+                        auto label=Name(child);
+                        if((label==L"You said:"||label==L"ChatGPT said:")&&TurnHeading(child)){
+                            ++roles;ownHeading|=SameElement(child,e);continue;
+                        }
+                        auto normalized=NormalizeSubmissionText(label);
+                        if(normalized.empty())continue;
+                        ++candidates;
+                        const auto delta=normalized.size()>expected.size()?normalized.size()-expected.size():expected.size()-normalized.size();
+                        if(delta<nearestDelta){nearestDelta=delta;nearestLength=label.size();nearestNormalized=normalized.size();}
+                        auto match=CompareSubmissionText(prompt,label);
+                        if(match==SubmissionTextMatch::Exact||best==SubmissionTextMatch::None)best=match;
+                        // A complete concatenation only, with word boundaries.
+                        // Nested duplicate labels or extra static text cause a
+                        // conservative non-match rather than substring matching.
+                        if(!joined.empty())joined+=L' ';
+                        joined+=normalized;
+                    }
+                    if(unsafe||roles!=1||!ownHeading)break;
+                    log.line(L"Submission: user heading="+std::to_wstring(headings)+
+                        L"; scope depth="+std::to_wstring(depth)+L"; text candidates="+std::to_wstring(candidates)+
+                        L"; expected raw/normalised="+std::to_wstring(prompt.size())+L"/"+std::to_wstring(expected.size())+
+                        L"; closest raw/normalised="+std::to_wstring(nearestLength)+L"/"+std::to_wstring(nearestNormalized)+
+                        L"; combined normalised="+std::to_wstring(joined.size()));
+                    if(best==SubmissionTextMatch::Exact){++matches;++exactMatches;break;}
+                    if(best==SubmissionTextMatch::Whitespace){++matches;++whitespaceMatches;break;}
+                    if(candidates>1&&!expected.empty()&&joined==expected){++matches;++fragmentMatches;break;}
                 }
-                if(roleHeadings==1&&exact>0)++matches;
             }
-            log.line(L"Submission: explicit user headings="+std::to_wstring(headings)+L"; matching user turns="+std::to_wstring(matches));
+            log.line(L"Submission: explicit user headings="+std::to_wstring(headings)+L"; matching user turns="+std::to_wstring(matches)+
+                L"; exact="+std::to_wstring(exactMatches)+L"; whitespace="+std::to_wstring(whitespaceMatches)+
+                L"; combined fragments="+std::to_wstring(fragmentMatches));
             return matches;
         }catch(const Failure& f){log.line(f.message);return {};}
     }

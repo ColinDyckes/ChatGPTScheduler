@@ -147,3 +147,16 @@ SchedulerUiDiagnostic.txt now records process ID, elapsed milliseconds and
 startup, MDI view, project refresh, timer, worker result and exit phases.
 No startup behavior changes; use the log to distinguish separate launches from
 one process refreshing its lists.
+
+
+## V0.1.26 — tolerant submitted-message comparison
+
+Read-only user-turn comparison now accepts full case-preserving text after
+normalising whitespace (including non-breaking spaces and line endings).
+Inspect up to three enclosing raw accessibility scopes, each containing exactly
+one explicit user role heading and no editor/document or other role heading.
+An exact full concatenation of static-text fragments with word boundaries is
+also accepted within such a scope. No substring or heading-count-only match.
+Diagnostics report scope depth, candidate counts, closest lengths and exact,
+whitespace or fragment matches without recording the transcript. Composer
+verification, target/model guards, Send invocation and no-retry rules are unchanged.

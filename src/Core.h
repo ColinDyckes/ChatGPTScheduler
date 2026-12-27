@@ -92,6 +92,31 @@ inline bool ComposerEvidence(const std::optional<std::wstring>& value,
     return !expected.empty() || (value && value->empty()) || (legacy && legacy->empty());
 }
 
+// UIA transcript labels may add wrapping whitespace, unlike the composer.
+// Compare entire texts, case and punctuation preserved; never use this
+// normalisation to validate or alter the actual outgoing draft.
+inline bool SubmissionWhitespace(wchar_t c){
+    return (c>=L'\t'&&c<=L'\r')||c==L' '||c==0x85||c==0xA0||c==0x1680||
+        (c>=0x2000&&c<=0x200A)||c==0x2028||c==0x2029||c==0x202F||c==0x205F||c==0x3000;
+}
+inline std::wstring NormalizeSubmissionText(std::wstring_view text){
+    std::wstring result;
+    bool space=false;
+    for(wchar_t c:text){
+        if(SubmissionWhitespace(c)){space=!result.empty();continue;}
+        if(space)result+=L' ';
+        result+=c;space=false;
+    }
+    return result;
+}
+enum class SubmissionTextMatch { None, Exact, Whitespace };
+inline SubmissionTextMatch CompareSubmissionText(std::wstring_view expected,std::wstring_view actual){
+    auto normalized=NormalizeSubmissionText(expected);
+    if(normalized.empty())return SubmissionTextMatch::None;
+    if(expected==actual)return SubmissionTextMatch::Exact;
+    return normalized==NormalizeSubmissionText(actual)?SubmissionTextMatch::Whitespace:SubmissionTextMatch::None;
+}
+
 // Read-only submission evidence. A successful Invoke is not a delivery
 // receipt. Require the verified target and an emptied composer plus either
 // a newly exposed matching user turn or a newly active generation control.
