@@ -184,3 +184,21 @@ target is not visible, open its project first. Test Open target before
 scheduling a harmless command. Logs report counts and evidence categories,
 not titles, copied links or clipboard contents. No changes to the scheduler,
 project catalogue, model selection or one-shot Send policy.
+
+
+## V0.1.28 — hover-safe sidebar hit-testing and clipboard formats
+
+The sidebar click helper now rechecks the original UIA row and bounded
+text-side alternatives after hover. Actual button/link/menu hits remain
+rejected. An exact-title text descendant with inherited Invoke/class
+evidence is eligible only when its raw ancestor chain reaches the same
+verified row and no independent selection, toggle or expansion action
+is exposed. No click is sent unless the final hit, pointer, row,
+foreground and input guards all pass. The Copy link UUID and active
+conversation verification, project scope and one-shot Send guards remain.
+
+Clipboard backup now preserves supported HTML, RTF, URL, common browser
+metadata, DIB/DIBV5, PNG/JFIF, file-drop and bitmap data along with text
+formats. Unknown/unreadable/oversized or unsafe handles still fail before
+Copy link; external clipboard changes are never overwritten. Native
+clipboard and hover handling require a Windows live test.

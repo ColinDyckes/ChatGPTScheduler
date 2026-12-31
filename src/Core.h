@@ -218,6 +218,28 @@ inline bool StructuralLatestTitleEvidence(std::wstring_view before,std::wstring_
         (source!=DocumentTitleRelation::Unavailable&&positiveSelection))&&
         CompareDocumentTitle(after,row)==DocumentTitleRelation::Exact;
 }
+// Registered clipboard names with documented/common HGLOBAL payloads only.
+inline bool SupportedClipboardGlobalName(std::wstring_view name){
+    for(auto known:{L"HTML Format",L"Rich Text Format",L"Rich Text Format Without Objects",
+        L"UniformResourceLocator",L"UniformResourceLocatorW",L"PNG",L"JFIF",
+        L"Preferred DropEffect",L"FileName",L"FileNameW",
+        L"CanIncludeInClipboardHistory",L"CanUploadToCloudClipboard",
+        L"ExcludeClipboardContentFromMonitorProcessing",L"Chromium Web Custom MIME Data Format",
+        L"Chromium Web Source URL"})
+        if(name==known)return true;
+    return false;
+}
+// Interior candidate offsets, favouring the text side rather than the
+// trailing action controls. Each point still requires live UIA hit proof.
+inline std::vector<int> SidebarTextOffsets(int width){
+    std::vector<int> result;
+    if(width<4)return result;
+    for(int percent:{25,15,35,45,55,8}){
+        int x=static_cast<int>(static_cast<int64_t>(width)*percent/100);
+        if(x>0&&x<width-1&&std::find(result.begin(),result.end(),x)==result.end())result.push_back(x);
+    }
+    return result;
+}
 inline bool CopyConversationLinkLabel(std::wstring_view name){
     auto n=NormalizeDiagnosticTitle(name);
     return n==L"copy link"||n==L"copy conversation link"||n==L"copy chat link";

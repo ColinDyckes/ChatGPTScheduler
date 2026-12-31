@@ -373,18 +373,18 @@ ComPtr<IAccessible> RequestMsaa(HWND hwnd,Log& log){
     log.line(L"MSAA OBJID_CLIENT "+WindowClass(hwnd)+L" HRESULT="+std::to_wstring(static_cast<long>(hr))+(a?L" object present":L" no object"));
     return a;
 }
-// Only formats with well-defined HGLOBAL ownership are supported here.
-// Refuse rich, image, custom and delayed/unreadable data before Copy link;
-// never reduce an existing multi-format clipboard to plain text.
+// Preserve every enumerated supported format, not just Unicode text.
+ // Unknown/owner-display/private handles must never be treated as HGLOBAL.
+ // Standard clipboard bitmaps use a separate GDI copy and ownership path.
 struct ClipboardSnapshot {
-    struct Item { UINT format{}; HGLOBAL memory{}; };
+    struct Item { UINT format{}; HANDLE memory{}; bool bitmap{}; };
     std::vector<Item> items;
     HWND owner{};
     DWORD sequence{};
     ClipboardSnapshot()=default;
     ClipboardSnapshot(const ClipboardSnapshot&)=delete;
     ~ClipboardSnapshot(){
-        for(auto& item:items)if(item.memory)GlobalFree(item.memory);
+        for(auto& item:items)if(item.memory){if(item.bitmap)DeleteObject(item.memory);else GlobalFree(item.memory);}
         if(owner)DestroyWindow(owner);
     }
     bool Open(){
@@ -395,20 +395,36 @@ struct ClipboardSnapshot {
         return false;
     }
     struct Close {~Close(){CloseClipboard();}};
-    void Capture(){
+    void Capture(Log& log){
         owner=CreateWindowExW(0,L"STATIC",L"",0,0,0,0,0,HWND_MESSAGE,nullptr,GetModuleHandleW(nullptr),nullptr);
         Check(owner&&Open(),L"Clipboard unavailable; no Copy link action.");
         Close close;
-        UINT fmt=0;
+        UINT fmt=0;SIZE_T total=0;
         do{
             SetLastError(ERROR_SUCCESS);
             fmt=EnumClipboardFormats(fmt);
             if(!fmt){Check(GetLastError()==ERROR_SUCCESS,L"Clipboard enumeration failed; no Copy link action.");break;}
-            Check(fmt==CF_UNICODETEXT||fmt==CF_TEXT||fmt==CF_OEMTEXT||fmt==CF_LOCALE,
-                L"Clipboard contains unsupported non-text formats; clear or copy plain text before using direct link.");
+            log.line(L"Clipboard backup format ID="+std::to_wstring(fmt));
+            if(fmt==CF_BITMAP){
+                auto data=GetClipboardData(fmt);BITMAP info{};
+                Check(data&&GetObjectW(data,sizeof(info),&info)==sizeof(info)&&
+                    info.bmWidth>0&&info.bmHeight>0&&info.bmWidth<=16384&&info.bmHeight<=16384&&
+                    static_cast<uint64_t>(info.bmWidth)*info.bmHeight<=16*1024*1024,
+                    L"Clipboard bitmap cannot be safely preserved; no Copy link action.");
+                auto copy=CopyImage(data,IMAGE_BITMAP,0,0,LR_CREATEDIBSECTION);
+                Check(copy!=nullptr,L"Clipboard bitmap backup failed; no Copy link action.");
+                items.push_back({fmt,copy,true});continue;
+            }
+            wchar_t formatName[256]{};
+            const int chars=fmt>=0xC000?GetClipboardFormatNameW(fmt,formatName,256):0;
+            const bool supported=fmt==CF_UNICODETEXT||fmt==CF_TEXT||fmt==CF_OEMTEXT||fmt==CF_LOCALE||
+                fmt==CF_DIB||fmt==CF_DIBV5||fmt==CF_HDROP||
+                (chars>0&&chars<255&&SupportedClipboardGlobalName(std::wstring_view(formatName,chars)));
+            Check(supported,L"Clipboard contains an unsupported format; no Copy link action.");
             auto data=GetClipboardData(fmt);
             const auto bytes=data?GlobalSize(data):0;
-            Check(bytes&&bytes<=1024*1024,L"Clipboard content cannot be safely preserved; no Copy link action.");
+            Check(bytes&&bytes<=64*1024*1024&&total<=128*1024*1024-bytes,L"Clipboard content cannot be safely preserved; no Copy link action.");
+            total+=bytes;
             auto copy=GlobalAlloc(GMEM_MOVEABLE,bytes);
             Check(copy!=nullptr,L"Cannot allocate clipboard backup.");
             items.push_back({fmt,copy});
@@ -1327,37 +1343,56 @@ struct Desktop {
             Check(GetForegroundWindow()==window,L"ChatGPT lost exact foreground; no click.");
         };
         actionable(row);
-        auto clickable=[](const Element& e){
+        auto clickable=[](const Element& e)->std::optional<POINT>{
             POINT point{};BOOL got=FALSE;RECT bounds{};
-            Check(SUCCEEDED(e->GetClickablePoint(&point,&got))&&got,L"No safe clickable point exposed for sidebar row.");
-            Check(SUCCEEDED(e->get_CurrentBoundingRectangle(&bounds))&&PtInRect(&bounds,point),
-                L"Clickable point is outside the sidebar row.");
+            if(FAILED(e->GetClickablePoint(&point,&got))||!got||
+               FAILED(e->get_CurrentBoundingRectangle(&bounds))||!PtInRect(&bounds,point))return {};
             return point;
         };
-        POINT point=clickable(row);
+        POINT point{};
         ComPtr<IUIAutomationTreeWalker> walker;
         Check(SUCCEEDED(automation->get_RawViewWalker(walker.GetAddressOf()))&&walker,L"Raw hit-test walker unavailable.");
-        auto checkHit=[&](const Element& expected){
+        auto checkHit=[&](const Element& expected,POINT probe){
             Check(GetForegroundWindow()==window,L"Hit-test: ChatGPT lost exact foreground; no click.");
-            auto hwnd=WindowFromPoint(point);
-            Check(hwnd&&GetAncestor(hwnd,GA_ROOT)==window,L"Hit-test: screen point belongs to another window; no click.");
+            auto hwnd=WindowFromPoint(probe);
+            if(!hwnd||GetAncestor(hwnd,GA_ROOT)!=window)return false;
             Element hit;
-            Check(SUCCEEDED(automation->ElementFromPoint(point,hit.GetAddressOf()))&&hit,L"Hit-test: accessibility element unavailable; no click.");
-            for(int depth=0;hit&&depth<=5;++depth){
+            if(FAILED(automation->ElementFromPoint(probe,hit.GetAddressOf()))||!hit)return false;
+            for(int depth=0;hit&&depth<=8;++depth){
                 if(SameElement(hit,expected)){
                     log.line(L"Hit-test: verified sidebar row at ancestry depth "+std::to_wstring(depth));
-                    return;
+                    return true;
                 }
                 auto type=Type(hit);
-                Check(type==UIA_TextControlTypeId||type==UIA_GroupControlTypeId||type==UIA_ImageControlTypeId||type==UIA_CustomControlTypeId,
-                    L"Hit-test: point is on a different actionable control; no click.");
-                Check(!Pattern<IUIAutomationInvokePattern>(hit,UIA_InvokePatternId)&&!Sidebar(hit),
-                    L"Hit-test: point is on a nested action or different sidebar row; no click.");
-                Element parent;Check(SUCCEEDED(walker->GetParentElement(hit.Get(),parent.GetAddressOf())),
-                    L"Hit-test: cannot verify accessible ancestry; no click.");
+                const bool text=type==UIA_TextControlTypeId;
+                if(!text&&type!=UIA_GroupControlTypeId&&type!=UIA_ImageControlTypeId&&type!=UIA_CustomControlTypeId){
+                    log.line(L"Hit-test: rejected independent control type "+std::to_wstring(type));return false;
+                }
+                // A scrolling exact-title Text element may expose an inherited
+                // Invoke or a sidebar CSS substring; its raw ancestry must
+                // still reach this exact row. Never accept a button/link.
+                const bool exactLabel=text&&!Name(expected).empty()&&Name(hit)==Name(expected);
+                if((Pattern<IUIAutomationInvokePattern>(hit,UIA_InvokePatternId)||Sidebar(hit))&&!exactLabel){
+                    log.line(L"Hit-test: rejected nested action or sidebar class, type "+std::to_wstring(type));return false;
+                }
+                if(Pattern<IUIAutomationTogglePattern>(hit,UIA_TogglePatternId)||
+                   Pattern<IUIAutomationExpandCollapsePattern>(hit,UIA_ExpandCollapsePatternId)||
+                   Pattern<IUIAutomationSelectionItemPattern>(hit,UIA_SelectionItemPatternId))return false;
+                Element parent;if(FAILED(walker->GetParentElement(hit.Get(),parent.GetAddressOf())))return false;
                 hit=parent;
             }
-            throw Failure{L"Hit-test: expected sidebar row not found in ancestry; no click."};
+            return false;
+        };
+        auto points=[&](const Element& e){
+            RECT bounds{};Check(SUCCEEDED(e->get_CurrentBoundingRectangle(&bounds))&&bounds.right>bounds.left&&bounds.bottom>bounds.top,
+                L"Sidebar row bounds unavailable; no click.");
+            std::vector<POINT> result;
+            if(auto exposed=clickable(e))result.push_back(*exposed);
+            for(int x:SidebarTextOffsets(bounds.right-bounds.left)){
+                POINT p{bounds.left+x,bounds.top+(bounds.bottom-bounds.top)/2};
+                if(std::none_of(result.begin(),result.end(),[&](POINT old){return old.x==p.x&&old.y==p.y;}))result.push_back(p);
+            }
+            return result;
         };
         auto checkInput=[](){
             for(int vk:{VK_CONTROL,VK_SHIFT,VK_MENU,VK_LWIN,VK_RWIN,VK_LBUTTON,VK_RBUTTON,VK_MBUTTON})
@@ -1368,24 +1403,37 @@ struct Desktop {
             Check(GetCursorPos(&actual)!=FALSE,L"Pointer guard: cursor position unavailable; no click.");
             Check(actual.x==point.x&&actual.y==point.y,L"Pointer guard: cursor moved; no click.");
         };
-        checkInput();checkHit(row);
-        Check(SetCursorPos(point.x,point.y)!=FALSE,L"Could not position pointer for diagnostic click.");
-        // Hover may animate a long title or reveal a menu. Do not assume
-        // the pre-hover element or clickable point is still valid.
-        std::this_thread::sleep_for(400ms);
-        checkPointer();checkInput();
-        Check(GetForegroundWindow()==window,L"Foreground guard: ChatGPT lost foreground during hover; no click.");
-        auto current=refresh();
-        Check(current&&SameElement(row,current),L"Identity guard: sidebar row changed during hover; no click.");
-        actionable(current);
-        POINT fresh=clickable(current);
-        log.line(L"Hover settled; fresh clickable point "+std::wstring(fresh.x==point.x&&fresh.y==point.y?L"unchanged":L"changed"));
-        // Keep the pointer where it was placed only if it is still inside
-        // the freshly acquired row and passes a fresh exact hit test.
-        RECT bounds{};
-        Check(SUCCEEDED(current->get_CurrentBoundingRectangle(&bounds))&&PtInRect(&bounds,point),
-            L"Bounds guard: original point no longer inside refreshed row; no click.");
-        checkHit(current);checkPointer();checkInput();actionable(current);
+        // Try bounded geometrical alternatives, never a speculative click.
+        // Reacquire and hit-test after each hover because scrolling text
+        // and newly revealed actions can change the accessibility target.
+        bool verified=false,moved=false;auto current=row;
+        auto candidates=points(row);
+        for(size_t i=0;i<candidates.size();++i){
+            checkInput();
+            if(moved)checkPointer(); // never override intervening user movement
+            current=refresh();
+            Check(current&&SameElement(row,current),L"Identity guard: sidebar row changed during hover; no click.");
+            actionable(current);
+            auto fresh=points(current);
+            if(i>=fresh.size())break;
+            POINT proposed=fresh[i];
+            if(!checkHit(current,proposed))continue;
+            point=proposed;
+            Check(SetCursorPos(point.x,point.y)!=FALSE,L"Could not position pointer for diagnostic click.");moved=true;
+            std::this_thread::sleep_for(400ms);
+            checkPointer();checkInput();
+            current=refresh();
+            Check(current&&SameElement(row,current),L"Identity guard: sidebar row changed during hover; no click.");
+            actionable(current);
+            RECT bounds{};
+            if(SUCCEEDED(current->get_CurrentBoundingRectangle(&bounds))&&PtInRect(&bounds,point)&&checkHit(current,point)){
+                verified=true;break;
+            }
+            log.line(L"Hover changed the hit target; trying another verified text-side point.");
+        }
+        Check(verified,L"Hit-test: no safe post-hover sidebar point; no click.");
+        Check(checkHit(current,point),L"Hit-test changed immediately before click; no click.");
+        checkPointer();checkInput();actionable(current);
         log.line(L"Pre-click guards passed: identity, bounds, exact foreground, hit-test, pointer and input.");
         INPUT events[2]{};events[0].type=INPUT_MOUSE;events[0].mi.dwFlags=right?MOUSEEVENTF_RIGHTDOWN:MOUSEEVENTF_LEFTDOWN;
         events[1].type=INPUT_MOUSE;events[1].mi.dwFlags=right?MOUSEEVENTF_RIGHTUP:MOUSEEVENTF_LEFTUP;
@@ -1798,7 +1846,7 @@ struct Desktop {
     std::wstring CopyDirectRowLink(const Element& row){
         Check(GetForegroundWindow()==window&&VisibleCopyCommands().empty(),
             L"Copy link: exact foreground and closed conversation menu required.");
-        ClipboardSnapshot clipboard;clipboard.Capture();
+        ClipboardSnapshot clipboard;clipboard.Capture(log);
         auto originalName=Name(row);
         ClickSidebarDiagnostic(row,[&](){
             auto fresh=FreshDirectRow(row);

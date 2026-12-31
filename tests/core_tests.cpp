@@ -126,6 +126,14 @@ int main(){
     assert(!StructuralLatestTitleEvidence(L"Other chat",L"Latest chat - ChatGPT",L"Latest chat",true));
     assert(!StructuralLatestTitleEvidence(L"Other chat",L"latest chat",L"Latest chat",true));
     assert(!StructuralLatestTitleEvidence(L"",L"Latest chat",L"Latest chat",true));
+    assert(SupportedClipboardGlobalName(L"HTML Format"));
+    assert(SupportedClipboardGlobalName(L"UniformResourceLocatorW"));
+    assert(SupportedClipboardGlobalName(L"Chromium Web Custom MIME Data Format"));
+    assert(!SupportedClipboardGlobalName(L"Owner Display"));
+    assert(!SupportedClipboardGlobalName(L"arbitrary custom format"));
+    assert(SidebarTextOffsets(200)==std::vector<int>({50,30,70,90,110,16}));
+    assert(SidebarTextOffsets(3).empty());
+    for(int x:SidebarTextOffsets(20))assert(x>0&&x<19);
     assert(CopyConversationLinkLabel(L"Copy Link"));
     assert(CopyConversationLinkLabel(L"Copy conversation link"));
     assert(!CopyConversationLinkLabel(L"Share"));
