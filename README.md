@@ -160,3 +160,27 @@ also accepted within such a scope. No substring or heading-count-only match.
 Diagnostics report scope depth, candidate counts, closest lengths and exact,
 whitespace or fragment matches without recording the transcript. Composer
 verification, target/model guards, Send invocation and no-retry rules are unchanged.
+
+
+## V0.1.27 — native direct conversation Copy link fallback
+
+When a specific Windows-app conversation URL has no accessible link match,
+the scheduler can inspect up to 24 visible conversation rows in the currently
+open sidebar. It right-clicks each verified row, invokes only a newly exposed
+unique Copy link menu item, reads a fresh app-owned clipboard update, and
+restores the previous supported clipboard formats. It never chooses by title
+alone, scrolls blindly, creates a share link, or submits on a missing or
+ambiguous identity. A matching UUID and any explicit project scope are
+required. After navigation the row must be positively selected, the unique
+document and exact title must remain stable, and the UUID is copied again
+before submission. Canonical URL navigation retains priority; no fallback on
+ambiguity or a failed canonical navigation.
+
+Clipboard safety: empty and standard text/locale formats only; unsupported
+or unreadable formats stop the fallback before Copy link. A newer external
+clipboard update is not overwritten. Windows timing, supported context menu
+accessibility, and selection evidence require live app validation. If the
+target is not visible, open its project first. Test Open target before
+scheduling a harmless command. Logs report counts and evidence categories,
+not titles, copied links or clipboard contents. No changes to the scheduler,
+project catalogue, model selection or one-shot Send policy.

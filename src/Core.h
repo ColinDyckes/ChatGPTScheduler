@@ -367,6 +367,25 @@ inline bool SameDirectConversation(const ChatUrl& wanted,const ChatUrl& actual){
     return !wanted.conversation.empty() && wanted.conversation==actual.conversation &&
         (wanted.project.empty() || SameProject(wanted,actual));
 }
+// Clipboard evidence is intentionally stricter than the older URL catalogue:
+ // a copied link must contain an actual UUID and any requested project scope.
+inline bool ConversationUuid(std::wstring_view value){
+    if(value.size()!=36)return false;
+    for(size_t i=0;i<value.size();++i){
+        const auto c=value[i];
+        if(i==8||i==13||i==18||i==23){if(c!=L'-')return false;}
+        else if(!((c>=L'0'&&c<=L'9')||(c>=L'a'&&c<=L'f')||(c>=L'A'&&c<=L'F')))return false;
+    }
+    return true;
+}
+inline bool CopiedConversationMatches(const ChatUrl& wanted,std::wstring_view copied){
+    auto actual=ParseUrl(copied);
+    if(!actual||!ConversationUuid(wanted.conversation)||!ConversationUuid(actual->conversation))return false;
+    return SameDirectConversation(wanted,*actual);
+}
+inline bool PositiveConversationSelection(std::optional<bool> selected,std::optional<bool> legacy){
+    return (selected==true||legacy==true)&&!(selected.has_value()&&legacy.has_value()&&*selected!=*legacy);
+}
 inline bool ValidJob(const Job& job) {
     if(job.task.prompt.empty() || job.task.model.empty() || job.task.effort.empty() || job.task.prompt.size()>32000)return false;
     if(job.projectUrl.empty()){

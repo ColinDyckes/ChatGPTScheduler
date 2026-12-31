@@ -373,6 +373,82 @@ ComPtr<IAccessible> RequestMsaa(HWND hwnd,Log& log){
     log.line(L"MSAA OBJID_CLIENT "+WindowClass(hwnd)+L" HRESULT="+std::to_wstring(static_cast<long>(hr))+(a?L" object present":L" no object"));
     return a;
 }
+// Only formats with well-defined HGLOBAL ownership are supported here.
+// Refuse rich, image, custom and delayed/unreadable data before Copy link;
+// never reduce an existing multi-format clipboard to plain text.
+struct ClipboardSnapshot {
+    struct Item { UINT format{}; HGLOBAL memory{}; };
+    std::vector<Item> items;
+    HWND owner{};
+    DWORD sequence{};
+    ClipboardSnapshot()=default;
+    ClipboardSnapshot(const ClipboardSnapshot&)=delete;
+    ~ClipboardSnapshot(){
+        for(auto& item:items)if(item.memory)GlobalFree(item.memory);
+        if(owner)DestroyWindow(owner);
+    }
+    bool Open(){
+        for(int i=0;i<10;++i){
+            if(OpenClipboard(owner))return true;
+            std::this_thread::sleep_for(25ms);
+        }
+        return false;
+    }
+    struct Close {~Close(){CloseClipboard();}};
+    void Capture(){
+        owner=CreateWindowExW(0,L"STATIC",L"",0,0,0,0,0,HWND_MESSAGE,nullptr,GetModuleHandleW(nullptr),nullptr);
+        Check(owner&&Open(),L"Clipboard unavailable; no Copy link action.");
+        Close close;
+        UINT fmt=0;
+        do{
+            SetLastError(ERROR_SUCCESS);
+            fmt=EnumClipboardFormats(fmt);
+            if(!fmt){Check(GetLastError()==ERROR_SUCCESS,L"Clipboard enumeration failed; no Copy link action.");break;}
+            Check(fmt==CF_UNICODETEXT||fmt==CF_TEXT||fmt==CF_OEMTEXT||fmt==CF_LOCALE,
+                L"Clipboard contains unsupported non-text formats; clear or copy plain text before using direct link.");
+            auto data=GetClipboardData(fmt);
+            const auto bytes=data?GlobalSize(data):0;
+            Check(bytes&&bytes<=1024*1024,L"Clipboard content cannot be safely preserved; no Copy link action.");
+            auto copy=GlobalAlloc(GMEM_MOVEABLE,bytes);
+            Check(copy!=nullptr,L"Cannot allocate clipboard backup.");
+            items.push_back({fmt,copy});
+            auto src=GlobalLock(data);auto dst=GlobalLock(copy);
+            if(src&&dst)CopyMemory(dst,src,bytes);
+            if(dst)GlobalUnlock(copy);
+            if(src)GlobalUnlock(data);
+            Check(src&&dst,L"Clipboard content cannot be safely preserved; no Copy link action.");
+        }while(fmt);
+        sequence=GetClipboardSequenceNumber();
+    }
+    // Compare and restore while the clipboard is locked; never overwrite a
+    // newer unrelated clipboard update. All replacement handles preallocated.
+    std::optional<std::wstring> ReadAndRestore(DWORD copiedSequence,HWND appOwner){
+        Check(Open(),L"Cannot reopen clipboard after Copy link; inspect clipboard manually.");
+        Close close;
+        Check(GetClipboardSequenceNumber()==copiedSequence&&GetClipboardOwner()==appOwner,
+            L"Clipboard changed externally; newer data left untouched, no target verified.");
+        std::optional<std::wstring> result;
+        if(auto data=GetClipboardData(CF_UNICODETEXT)){
+            const auto bytes=GlobalSize(data);
+            if(bytes>=sizeof(wchar_t)&&bytes<=4096*sizeof(wchar_t)){
+                if(auto value=static_cast<const wchar_t*>(GlobalLock(data))){
+                    auto end=std::find(value,value+bytes/sizeof(wchar_t),L'\0');
+                    if(end!=value+bytes/sizeof(wchar_t))result=std::wstring(value,end);
+                    GlobalUnlock(data);
+                }
+            }
+        }
+        Check(EmptyClipboard(),L"Clipboard restoration failed; inspect clipboard manually.");
+        bool ok=true;
+        for(auto& item:items){
+            if(SetClipboardData(item.format,item.memory))item.memory=nullptr;
+            else ok=false;
+        }
+        Check(ok,L"Clipboard restoration incomplete; inspect clipboard manually. No target verified.");
+        return result;
+    }
+};
+
 struct Desktop {
     ComPtr<IUIAutomation> automation;
     Element root;
@@ -385,6 +461,7 @@ struct Desktop {
         std::optional<ChatUrl> canonical;
         std::wstring projectName,conversationName;
         Element folder,row,document;
+        std::optional<ChatUrl> copied;
     };
     explicit Desktop(Log& l):log(l){
         HDESK input=OpenInputDesktop(0,FALSE,DESKTOP_READOBJECTS);
@@ -668,9 +745,9 @@ struct Desktop {
         }catch(const Failure& f){log.line(f.message);}
         log.line(L"Inspection ended; any opened menu is left for manual dismissal.");
     }
-    void Navigate(const ChatUrl& target){
+    bool Navigate(const ChatUrl& target,bool allowMissing=false){
         Check(Foreground(),L"ChatGPT lost foreground before target navigation.");
-        if(Current(target))return;
+        if(Current(target))return true;
         auto findTarget=[&](const auto& all){
             std::vector<Element> matches;
             for(auto& e:all)if(Visible(e)&&Enabled(e)&&(Type(e)==UIA_HyperlinkControlTypeId||
@@ -688,12 +765,13 @@ struct Desktop {
             }}catch(const Failure& f){log.line(f.message);}
         }
         log.line(L"Exact accessible target URL matches: "+std::to_wstring(matches.size()));
+        if(allowMissing&&matches.empty())return false;
         Check(matches.size()==1,L"No unique accessible conversation/project URL; identity not verified. The Windows app may not expose the copied link.");
         Check(Foreground(),L"ChatGPT lost foreground before navigation.");
         // Re-read target evidence on the exact action element, no title-only navigation.
         auto candidate=matches.front();auto confirm=Url(candidate);
         Check(confirm&&SameTarget(*confirm,target)&&Visible(candidate)&&Enabled(candidate),L"Scoped target changed before navigation.");
-        InvokeNavigation(candidate);for(int i=0;i<15;++i){std::this_thread::sleep_for(400ms);Check(Foreground(),L"ChatGPT lost foreground during navigation.");if(Current(target))return;}
+        InvokeNavigation(candidate);for(int i=0;i<15;++i){std::this_thread::sleep_for(400ms);Check(Foreground(),L"ChatGPT lost foreground during navigation.");if(Current(target))return true;}
         throw Failure{L"Cannot verify current app document URL after navigation."};
     }
     Element MainContent(){
@@ -1241,7 +1319,7 @@ struct Desktop {
     // navigation (manual or native Latest). The hit must be the same sidebar entry (or its non-actionable
     // text descendant), not a menu, another window or a nested action button.
     template<class Refresh>
-    void ClickSidebarDiagnostic(const Element& row,Refresh refresh){
+    void ClickSidebarDiagnostic(const Element& row,Refresh refresh,bool right=false){
         auto actionable=[&](const Element& e){
             Check(e&&Visible(e),L"Sidebar row not visible; no click.");
             Check(Enabled(e),L"Sidebar row disabled; no click.");
@@ -1309,8 +1387,8 @@ struct Desktop {
             L"Bounds guard: original point no longer inside refreshed row; no click.");
         checkHit(current);checkPointer();checkInput();actionable(current);
         log.line(L"Pre-click guards passed: identity, bounds, exact foreground, hit-test, pointer and input.");
-        INPUT events[2]{};events[0].type=INPUT_MOUSE;events[0].mi.dwFlags=MOUSEEVENTF_LEFTDOWN;
-        events[1].type=INPUT_MOUSE;events[1].mi.dwFlags=MOUSEEVENTF_LEFTUP;
+        INPUT events[2]{};events[0].type=INPUT_MOUSE;events[0].mi.dwFlags=right?MOUSEEVENTF_RIGHTDOWN:MOUSEEVENTF_LEFTDOWN;
+        events[1].type=INPUT_MOUSE;events[1].mi.dwFlags=right?MOUSEEVENTF_RIGHTUP:MOUSEEVENTF_LEFTUP;
         auto count=SendInput(2,events,sizeof(INPUT));
         if(count==1)SendInput(1,&events[1],sizeof(INPUT));
         log.line(L"Diagnostic sidebar mouse events accepted: "+std::to_wstring(count)+L"/2");
@@ -1682,8 +1760,167 @@ struct Desktop {
         // title. Resolve the job again using the canonical route next time.
         Check(!Url(folder)&&!Url(row),L"Structural Latest: canonical navigation evidence appeared; stopped without downgrade.");
     }
+    // Only visible real conversation rows; never folders, menus, or title
+    // guesses. No scrolling or expanding unnamed projects in this fallback.
+    std::vector<Element> DirectRows(){
+        std::vector<Element> rows;
+        for(auto& e:Scan(root,true,true)){
+            const auto t=Type(e);
+            if(!Visible(e)||!Enabled(e)||!HasClassToken(Class(e),L"sidebar-item")||
+                Class(e).find(L"group/folder-row")!=std::wstring::npos||
+                HasExpansionState(e)||Name(e).empty()||
+                (t!=UIA_ButtonControlTypeId&&t!=UIA_HyperlinkControlTypeId&&t!=UIA_TreeItemControlTypeId))continue;
+            if(std::none_of(rows.begin(),rows.end(),[&](const auto& r){return SameElement(r,e);}))rows.push_back(e);
+        }
+        return rows;
+    }
+    Element FreshDirectRow(const Element& row){
+        for(auto& e:DirectRows())if(SameElement(row,e))return e;
+        throw Failure{L"Copy link: conversation row identity changed; stopped."};
+    }
+    std::vector<Element> VisibleCopyCommands(){
+        std::vector<Element> result;
+        for(auto& e:Scan(root,true,true))if(Visible(e)&&Enabled(e)&&
+            Type(e)==UIA_MenuItemControlTypeId&&CopyConversationLinkLabel(Name(e))&&
+            std::none_of(result.begin(),result.end(),[&](const auto& old){return SameElement(old,e);}))result.push_back(e);
+        return result;
+    }
+    bool ClipboardOwnerIsApp(HWND owner){
+        if(!owner)return false;
+        DWORD pid=0,app=0;GetWindowThreadProcessId(owner,&pid);GetWindowThreadProcessId(window,&app);
+        if(pid&&pid==app)return true;
+        for(auto& child:children){
+            DWORD childPid=0;GetWindowThreadProcessId(child.hwnd,&childPid);
+            if(pid&&pid==childPid)return true;
+        }
+        return false;
+    }
+    std::wstring CopyDirectRowLink(const Element& row){
+        Check(GetForegroundWindow()==window&&VisibleCopyCommands().empty(),
+            L"Copy link: exact foreground and closed conversation menu required.");
+        ClipboardSnapshot clipboard;clipboard.Capture();
+        auto originalName=Name(row);
+        ClickSidebarDiagnostic(row,[&](){
+            auto fresh=FreshDirectRow(row);
+            Check(Name(fresh)==originalName,L"Copy link: row changed before context click.");
+            return fresh;
+        },true);
+        std::vector<Element> commands;
+        const auto menuDeadline=std::chrono::steady_clock::now()+1500ms;
+        do{
+            std::this_thread::sleep_for(100ms);
+            Check(GetForegroundWindow()==window,L"Copy link: foreground lost after context click.");
+            commands=VisibleCopyCommands();
+            if(!commands.empty())break;
+        }while(std::chrono::steady_clock::now()<menuDeadline);
+        log.line(L"Copy link: newly visible exact menu commands="+std::to_wstring(commands.size()));
+        Check(commands.size()==1,L"Copy link menu command missing or ambiguous; no command invoked.");
+        auto command=commands.front();
+        auto invoke=Pattern<IUIAutomationInvokePattern>(command,UIA_InvokePatternId);
+        auto current=VisibleCopyCommands();
+        Check(invoke&&current.size()==1&&SameElement(current.front(),command)&&
+            Name(FreshDirectRow(row))==originalName&&GetForegroundWindow()==window&&
+            GetClipboardSequenceNumber()==clipboard.sequence,
+            L"Copy link: menu, row or clipboard changed; no command invoked.");
+        // The one exact Copy link command is the only menu action allowed.
+        const auto hr=invoke->Invoke();
+        const auto deadline=std::chrono::steady_clock::now()+2s;
+        DWORD seq=clipboard.sequence;
+        do{
+            std::this_thread::sleep_for(50ms);
+            seq=GetClipboardSequenceNumber();
+            if(seq!=clipboard.sequence)break;
+        }while(std::chrono::steady_clock::now()<deadline);
+        Check(seq!=clipboard.sequence,L"Copy link did not produce fresh clipboard data; no target verified.");
+        auto owner=GetClipboardOwner();
+        Check(ClipboardOwnerIsApp(owner),L"Clipboard update not owned by ChatGPT; newer data left intact.");
+        auto copied=clipboard.ReadAndRestore(seq,owner);
+        log.line(L"Copy link: prior supported clipboard formats restored.");
+        Check(SUCCEEDED(hr)&&copied.has_value()&&GetForegroundWindow()==window,
+            L"Copy link action or fresh Unicode text unavailable; no target verified.");
+        Check(VisibleCopyCommands().empty(),L"Copy link menu did not close; no navigation.");
+        return *copied;
+    }
+    bool CurrentCopiedTarget(const JobTarget& target){
+        Check(target.copied&&target.row&&target.document&&GetForegroundWindow()==window,
+            L"Copy link: exact foreground or job-local target evidence missing.");
+        auto row=FreshDirectRow(target.row);
+        auto now=ReadNavigationEvidence(row,L"Copy link active conversation revalidation");
+        Check(Name(row)==target.conversationName&&now.documents==1&&now.document&&
+            SameElement(now.document,target.document)&&
+            CompareDocumentTitle(now.documentName,target.conversationName)==DocumentTitleRelation::Exact,
+            L"Copy link: active document or exact row title changed; stopped.");
+        if(now.url)Check(SameTarget(*now.url,*target.copied),L"Copy link: conflicting document URL; stopped.");
+        if(auto u=Url(row))Check(SameTarget(*u,*target.copied),L"Copy link: conflicting row URL; stopped.");
+        Check(PositiveConversationSelection(now.selected,now.legacySelected),
+            L"Copy link: matching row is not positively selected; active conversation unverified.");
+        for(auto& other:DirectRows())if(!SameElement(other,row)){
+            if(auto p=Pattern<IUIAutomationSelectionItemPattern>(other,UIA_SelectionItemPatternId)){
+                BOOL selected=FALSE;
+                Check(FAILED(p->get_CurrentIsSelected(&selected))||!selected,L"Copy link: another conversation row is selected.");
+            }
+            if(auto state=LegacyState(other))Check(!(*state&STATE_SYSTEM_SELECTED),L"Copy link: another legacy row is selected.");
+        }
+        return GetForegroundWindow()==window;
+    }
+    JobTarget ResolveCopiedTarget(const ChatUrl& wanted){
+        Check(ConversationUuid(wanted.conversation),L"Copy link fallback requires a conversation UUID.");
+        auto rows=DirectRows();
+        log.line(L"Copy link fallback: visible candidate rows="+std::to_wstring(rows.size()));
+        Check(!rows.empty()&&rows.size()<=24,L"Copy link: no visible rows or more than 24 candidates; open the target project and retry manually.");
+        for(auto& original:rows){
+            auto row=FreshDirectRow(original);
+            // A non-matching accessible URL is not eligible for Copy link.
+            if(Url(row))continue;
+            auto copied=CopyDirectRowLink(row);
+            auto parsed=ParseUrl(copied);
+            Check(parsed&&ConversationUuid(parsed->conversation),L"Copy link did not return a valid conversation UUID.");
+            const bool matched=CopiedConversationMatches(wanted,copied);
+            log.line(matched?L"Copy link: exact requested conversation UUID and required scope matched.":L"Copy link: candidate UUID or scope did not match.");
+            if(!matched)continue;
+            JobTarget target;target.copied=wanted;target.row=row;target.conversationName=Name(row);
+            auto before=ReadNavigationEvidence(row,L"Copy link before navigation");
+            const bool already=before.documents==1&&before.document&&
+                CompareDocumentTitle(before.documentName,target.conversationName)==DocumentTitleRelation::Exact&&
+                PositiveConversationSelection(before.selected,before.legacySelected);
+            if(!already){
+                ClickSidebarDiagnostic(row,[&](){
+                    auto fresh=FreshDirectRow(row);
+                    Check(Name(fresh)==target.conversationName,L"Copy link: matched row changed before navigation.");
+                    return fresh;
+                });
+            }
+            const auto deadline=std::chrono::steady_clock::now()+8s;
+            do{
+                std::this_thread::sleep_for(250ms);
+                Check(GetForegroundWindow()==window,L"Copy link: foreground lost during navigation.");
+                auto now=ReadNavigationEvidence(FreshDirectRow(row),L"Copy link waiting for selected destination");
+                if(now.documents==1&&now.document&&
+                    CompareDocumentTitle(now.documentName,target.conversationName)==DocumentTitleRelation::Exact){
+                    if(now.url)Check(SameTarget(*now.url,wanted),L"Copy link: conflicting destination URL.");
+                    if(PositiveConversationSelection(now.selected,now.legacySelected)){
+                        target.document=now.document;
+                        Check(CurrentCopiedTarget(target),L"Copy link: active target not stable.");
+                        RecheckCopiedLink(target);
+                        return target;
+                    }
+                }
+            }while(std::chrono::steady_clock::now()<deadline);
+            throw Failure{L"Copy link UUID matched but selected active document cannot be verified; no submission."};
+        }
+        throw Failure{L"No visible conversation Copy link matched the requested UUID and scope. Open the target project/conversation and retry manually."};
+    }
+    void RecheckCopiedLink(const JobTarget& target){
+        if(!target.copied)return;
+        Check(CurrentCopiedTarget(target),L"Copy link: active target changed before UUID recheck.");
+        auto copied=CopyDirectRowLink(FreshDirectRow(target.row));
+        Check(CopiedConversationMatches(*target.copied,copied)&&CurrentCopiedTarget(target),
+            L"Copy link: active UUID recheck failed; no submission.");
+        log.line(L"Copy link: active conversation UUID reverified.");
+    }
     bool CurrentJobTarget(const JobTarget& target){
         if(target.canonical)return Current(*target.canonical);
+        if(target.copied)return CurrentCopiedTarget(target);
         Check(GetForegroundWindow()==window&&target.folder&&target.row&&target.document&&
             !target.projectName.empty()&&!target.conversationName.empty(),L"Structural Latest: target or exact foreground unavailable.");
         auto folder=StructuralFolder(target.projectName);
@@ -1699,7 +1936,14 @@ struct Desktop {
     }
     JobTarget ResolveJobTarget(const Job& job){
         if(!job.latest&&job.projectUrl.empty()){
-            JobTarget result;result.canonical=ResolveTarget(job);return result;
+            auto wanted=ParseUrl(job.chatUrl);
+            Check(wanted&&!wanted->conversation.empty(),L"Invalid direct conversation URL.");
+            log.line(L"Resolving direct conversation by exact accessible URL; no project URL required.");
+            if(Navigate(*wanted,true)){
+                Check(Current(*wanted),L"Cannot verify current direct conversation URL.");
+                JobTarget result;result.canonical=*wanted;return result;
+            }
+            return ResolveCopiedTarget(*wanted);
         }
         const auto project=ProjectPage(job.projectUrl);
         Check(project.has_value(),L"Invalid project URL.");
@@ -2032,7 +2276,7 @@ bool VerifyDesktopTarget(const Job& job,std::wstring& message){
             }
             auto edit=d.WaitDiagnosticComposer({},L"target only");
             Check(d.CurrentJobTarget(target)&&d.Foreground()&&edit,L"Conversation or composer not verified.");
-            message=target.canonical?L"Verified exact conversation URL and composer. No model change, prompt or Send.":
+            message=target.copied?L"Verified Copy link UUID, selected conversation and composer. No model change, prompt or Send.":target.canonical?L"Verified exact conversation URL and composer. No model change, prompt or Send.":
                 L"Verified native Latest structure, exact document title and composer (not canonical URL). No model change, prompt or Send.";
             ok=true;
         }catch(const Failure& f){log.line(f.message);message=f.message;}
@@ -2084,6 +2328,7 @@ Result RunDesktopJob(const Job& job){
             SubmissionEvidence baseline;
             try{baseline=d.ReadSubmissionEvidence(target,final,job.task.prompt,false);}
             catch(const Failure& f){log.line(f.message);}
+            d.RecheckCopiedLink(target);
             auto checked=d.WaitDiagnosticComposer(final,L"scheduled pre-Invoke recheck");
             auto checkedSend=d.Unique(d.Scan(d.root),[](auto& e){auto n=Name(e);return Type(e)==UIA_ButtonControlTypeId&&(n==L"Send prompt"||n==L"Send message"||n==L"Send");});
             Check(d.SameElement(send,checkedSend)&&d.SelectedDefaultSlider(checked,*wanted)&&
