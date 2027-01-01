@@ -1,8 +1,12 @@
 # ChatGPT Scheduler for Windows
 
-**0.2.1 — bundled static SQLite, build correction only; Windows build/runtime verification pending.**
+**0.2.2 — native strict Unicode conversion, build correction only; Windows build/runtime verification pending.**
 
 Native C++20 / MFC document-view application with true overlapping MDI child windows and a dockable project tree. It is an independent utility, not an official ChatGPT or OpenAI product.
+
+## V0.2.2 — Unicode build correction
+
+Windows uses WideCharToMultiByte and MultiByteToWideChar with strict invalid-character checking, explicit lengths, and checked buffer sizes. The portable catalogue tests use an equivalent strict scalar converter without deprecated codecvt. No warning suppression, database schema change, or scheduling change.
 
 ## V0.2.1 — build correction
 
@@ -18,7 +22,7 @@ SQLite 3.55.0 is compiled as C directly into Scheduler from the unchanged offici
 - Import/export use consistent SQLite database snapshots, not conversation JSON files. Import merges catalogue records without altering scheduled jobs. Keep exports private.
 
 ### Setup and test
-1. Close Scheduler and pull/build x64 in Visual Studio 2026. Check About 0.2.1.
+1. Close Scheduler and pull/build x64 in Visual Studio 2026. Check About 0.2.2.
 2. Edge: open `edge://extensions`, enable Developer mode, Load unpacked, select the repository's **extension** folder (replace the earlier exporter). Copy the extension ID from Details.
 3. Scheduler: File > Connect Edge catalogue, paste the ID. This creates a per-user native messaging manifest and registry registration pointing at the current Scheduler executable; re-register if moved or switching Debug/Release. The manifest is a required browser configuration JSON file; no conversation JSON file is produced.
 4. In Edge open your signed-in ChatGPT tab with an empty composer. Open the extension panel, keep account alias Default, and click Full discovery. The extension commits directly to SQLite after the sidebar and each verified project scan. The previous page is restored only when safe. An optional checkbox watches for new pending pasted URLs on that same idle tab; turn it off or close the panel before ordinary browser use. Stop disables watching.

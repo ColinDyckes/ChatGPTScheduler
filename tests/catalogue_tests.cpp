@@ -2,6 +2,7 @@
 #include <cassert>
 #include <chrono>
 #include <iostream>
+#include <sqlite3.h>
 using namespace scheduler;
 int main(){
     auto root=std::filesystem::temp_directory_path()/("scheduler-catalogue-test-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -43,6 +44,14 @@ int main(){
         assert(db.Find(L"Default",bare)->name==L"New title");
         assert(db.Find(L"Default",bare)->projectName==L"Renamed");
         assert(db.Find(L"Default",bare)->url==scoped);
+        const std::wstring unicodeTitle=L"\u00A3 \u03B1 \u6F22 \U0001F642 \U00020000";
+        const std::wstring unicodeAlias=L"Account \U0001F600";
+        ImportedCatalog unicode;assert(unicode.AddProject(unicodeTitle,project));assert(unicode.AddChat(unicodeTitle,scoped,project));
+        db.Merge(unicodeAlias,unicode);
+        auto record=db.Find(unicodeAlias,bare);assert(record&&record->name==unicodeTitle&&record->projectName==unicodeTitle);
+        ImportedCatalog bad;assert(bad.AddChat(std::wstring(1,static_cast<wchar_t>(0xD800)),bare));
+        bool badRejected=false;try{db.Merge(unicodeAlias,bad);}catch(...){badRejected=true;}
+        assert(badRejected&&db.Find(unicodeAlias,bare)->name==unicodeTitle);
         db.Export(copy);
         bool refused=false;try{db.Export(copy);}catch(...){refused=true;}assert(refused);
     }
@@ -53,6 +62,16 @@ int main(){
         assert(imported.Find(L"Other",bare)->name.empty());
         assert(imported.Pending(L"Other").size()==1);
         imported.Import(copy);assert(imported.Read(L"Default").chats.size()==1);
+        const std::wstring unicodeTitle=L"\u00A3 \u03B1 \u6F22 \U0001F642 \U00020000";
+        assert(imported.Find(L"Account \U0001F600",bare)->name==unicodeTitle);
+        // Inject malformed UTF-8 into the disposable test source. Import must
+        // reject the entire transaction, including earlier valid rows.
+        sqlite3* raw=nullptr;auto copyUtf8=copy.u8string();
+        assert(sqlite3_open_v2(reinterpret_cast<const char*>(copyUtf8.c_str()),&raw,SQLITE_OPEN_READWRITE,nullptr)==SQLITE_OK);
+        assert(sqlite3_exec(raw,"UPDATE conversations SET name=CAST(X'F09F' AS TEXT) WHERE account_uid='Default'",nullptr,nullptr,nullptr)==SQLITE_OK);
+        assert(sqlite3_close(raw)==SQLITE_OK);
+        bool corruptRejected=false;try{imported.Import(copy);}catch(...){corruptRejected=true;}
+        assert(corruptRejected&&imported.Find(L"Default",bare)->name==L"New title");
     }
     std::filesystem::remove_all(root);std::cout<<"SQLite catalogue tests passed\n";
 }

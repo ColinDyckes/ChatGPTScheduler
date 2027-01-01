@@ -1,26 +1,90 @@
 #include "Catalogue.h"
 #include <sqlite3.h>
-#include <codecvt>
-#include <locale>
+#ifdef _WIN32
+#include <Windows.h>
+#endif
+#include <cstdint>
+#include <string_view>
 #include <stdexcept>
 #include <climits>
 namespace scheduler {
 namespace {
 using DB=sqlite3;
 DB* Ptr(void* p){return static_cast<DB*>(p);}
-std::string Utf8(const std::wstring& s){
-#if WCHAR_MAX <= 0xffff
-    return std::wstring_convert<std::codecvt_utf8_utf16<wchar_t>>{}.to_bytes(s);
+// SQLite uses UTF-8. Windows wchar_t uses UTF-16; request strict conversion
+// and never silently replace, discard or truncate malformed characters.
+std::string Utf8(std::wstring_view s){
+    if(s.empty())return {};
+    if(s.size()>static_cast<size_t>(INT_MAX))throw std::runtime_error("Unicode input too large");
+#ifdef _WIN32
+    const int input=static_cast<int>(s.size());
+    const int size=WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,s.data(),input,nullptr,0,nullptr,nullptr);
+    if(size<=0)throw std::runtime_error("Invalid UTF-16 catalogue text");
+    std::string result(static_cast<size_t>(size),'\0');
+    if(WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,s.data(),input,result.data(),size,nullptr,nullptr)!=size)
+        throw std::runtime_error("UTF-16 conversion failed");
+    return result;
 #else
-    return std::wstring_convert<std::codecvt_utf8<wchar_t>>{}.to_bytes(s);
+    // Portable test build: encode Unicode scalar values without deprecated
+    // codecvt and apply the same strict validation as the Windows branch.
+    std::string result;
+    for(size_t i=0;i<s.size();++i){
+        auto cp=static_cast<uint32_t>(s[i]);
+        if constexpr(sizeof(wchar_t)==2){
+            if(cp>=0xD800&&cp<=0xDBFF){
+                if(++i==s.size())throw std::runtime_error("Invalid UTF-16 catalogue text");
+                const auto low=static_cast<uint32_t>(s[i]);
+                if(low<0xDC00||low>0xDFFF)throw std::runtime_error("Invalid UTF-16 catalogue text");
+                cp=0x10000+((cp-0xD800)<<10)+(low-0xDC00);
+            }
+        }
+        if(cp>0x10FFFF||(cp>=0xD800&&cp<=0xDFFF))throw std::runtime_error("Invalid Unicode scalar");
+        auto byte=[&](uint32_t value){result.push_back(static_cast<char>(value));};
+        if(cp<0x80)byte(cp);
+        else if(cp<0x800){byte(0xC0|(cp>>6));byte(0x80|(cp&0x3F));}
+        else if(cp<0x10000){byte(0xE0|(cp>>12));byte(0x80|((cp>>6)&0x3F));byte(0x80|(cp&0x3F));}
+        else {byte(0xF0|(cp>>18));byte(0x80|((cp>>12)&0x3F));byte(0x80|((cp>>6)&0x3F));byte(0x80|(cp&0x3F));}
+    }
+    if(result.size()>static_cast<size_t>(INT_MAX))throw std::runtime_error("Unicode output too large");
+    return result;
 #endif
 }
-std::wstring Wide(const char* s){
-    if(!s)return {};
-#if WCHAR_MAX <= 0xffff
-    return std::wstring_convert<std::codecvt_utf8_utf16<wchar_t>>{}.from_bytes(s);
+std::wstring Wide(std::string_view s){
+    if(s.empty())return {};
+    if(s.size()>static_cast<size_t>(INT_MAX))throw std::runtime_error("Unicode input too large");
+#ifdef _WIN32
+    const int input=static_cast<int>(s.size());
+    const int size=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,s.data(),input,nullptr,0);
+    if(size<=0)throw std::runtime_error("Invalid UTF-8 catalogue text");
+    std::wstring result(static_cast<size_t>(size),L'\0');
+    if(MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,s.data(),input,result.data(),size)!=size)
+        throw std::runtime_error("UTF-8 conversion failed");
+    return result;
 #else
-    return std::wstring_convert<std::codecvt_utf8<wchar_t>>{}.from_bytes(s);
+    std::wstring result;
+    for(size_t i=0;i<s.size();){
+        const auto first=static_cast<unsigned char>(s[i++]);
+        uint32_t cp=first;
+        unsigned following=0;
+        uint32_t minimum=0;
+        if(first<0x80){}
+        else if(first>=0xC2&&first<=0xDF){cp=first&0x1F;following=1;minimum=0x80;}
+        else if(first>=0xE0&&first<=0xEF){cp=first&0x0F;following=2;minimum=0x800;}
+        else if(first>=0xF0&&first<=0xF4){cp=first&0x07;following=3;minimum=0x10000;}
+        else throw std::runtime_error("Invalid UTF-8 catalogue text");
+        if(following>s.size()-i)throw std::runtime_error("Truncated UTF-8 catalogue text");
+        for(unsigned j=0;j<following;++j){
+            const auto next=static_cast<unsigned char>(s[i++]);
+            if((next&0xC0)!=0x80)throw std::runtime_error("Invalid UTF-8 continuation");
+            cp=(cp<<6)|(next&0x3F);
+        }
+        if(cp<minimum||cp>0x10FFFF||(cp>=0xD800&&cp<=0xDFFF))throw std::runtime_error("Invalid UTF-8 scalar");
+        if constexpr(sizeof(wchar_t)==2){
+            if(cp>0xFFFF){cp-=0x10000;result.push_back(static_cast<wchar_t>(0xD800+(cp>>10)));result.push_back(static_cast<wchar_t>(0xDC00+(cp&0x3FF)));continue;}
+        }
+        result.push_back(static_cast<wchar_t>(cp));
+    }
+    return result;
 #endif
 }
 void Check(int rc){if(rc!=SQLITE_OK)throw std::runtime_error("SQLite catalogue operation failed");}
@@ -33,7 +97,13 @@ struct Stmt{
     void Null(int i){Check(sqlite3_bind_null(s,i));}
     bool Row(){auto r=sqlite3_step(s);if(r==SQLITE_ROW)return true;if(r==SQLITE_DONE)return false;Check(r);return false;}
     void Done(){if(Row())throw std::runtime_error("Unexpected SQL row");}
-    std::wstring Text(int i){return Wide(reinterpret_cast<const char*>(sqlite3_column_text(s,i)));}
+    std::wstring Text(int i){
+        const auto* text=sqlite3_column_text(s,i);
+        if(!text){if(sqlite3_column_type(s,i)==SQLITE_NULL)return {};throw std::runtime_error("SQLite text unavailable");}
+        const int bytes=sqlite3_column_bytes(s,i);
+        if(bytes<0)throw std::runtime_error("Invalid SQLite text length");
+        return Wide(std::string_view(reinterpret_cast<const char*>(text),static_cast<size_t>(bytes)));
+    }
 };
 struct Tx{DB* db;bool done=false;explicit Tx(DB* p):db(p){Exec(db,"BEGIN IMMEDIATE");}~Tx(){if(!done)sqlite3_exec(db,"ROLLBACK",nullptr,nullptr,nullptr);}void Commit(){Exec(db,"COMMIT");done=true;}};
 void Account(DB* db,const std::wstring& key){
