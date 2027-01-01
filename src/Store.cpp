@@ -38,8 +38,8 @@ bool Store::Load(const std::filesystem::path& path,std::wstring& error){
             j.state=static_cast<JobState>(Count(a,static_cast<DWORD>(JobState::Missed)));j.message=Get(a);if(version>=2){ULONGLONG projectId{};a>>projectId;j.projectId=projectId;j.projectName=Get(a);}j.chatgptProjectName=version>=3?Get(a):j.projectName;temp.jobs.push_back(std::move(j));
         }
         if(version==4){
-            auto pn=Count(a,5000);
-            for(DWORD i=0;i<pn;++i){auto name=Get(a),url=Get(a);if(!temp.catalog.AddProject(name,url))AfxThrowArchiveException(CArchiveException::badSchema);}
+            auto catalogueProjectCount=Count(a,5000);
+            for(DWORD i=0;i<catalogueProjectCount;++i){auto name=Get(a),url=Get(a);if(!temp.catalog.AddProject(name,url))AfxThrowArchiveException(CArchiveException::badSchema);}
             auto cn=Count(a,100000);
             for(DWORD i=0;i<cn;++i){auto name=Get(a),url=Get(a),root=Get(a);if(!temp.catalog.AddChat(name,url,root))AfxThrowArchiveException(CArchiveException::badSchema);}
         }

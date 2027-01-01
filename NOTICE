@@ -4,3 +4,5 @@ Copyright (c) 2026 WastedRhythm
 Current source licence: GPL-3.0-only. See LICENSE.
 
 The initial public source commit faae6e74ae73abb47519f9199ca18889ce87a2f0 was published under MIT. Those existing permissions are not withdrawn; the original licence is preserved in Git history. New project revisions are released under GPLv3 only unless the copyright holder states otherwise. The Microsoft MFC/Windows SDK libraries and installed browsers are not covered by the project's licence.
+
+SQLite 3.55.0: unchanged official public-domain amalgamation, https://www.sqlite.org/2026/sqlite-amalgamation-3550000.zip. The original public-domain notices are present in the bundled source. See third_party/sqlite/README.md.

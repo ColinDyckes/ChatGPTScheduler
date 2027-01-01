@@ -1,20 +1,24 @@
 # ChatGPT Scheduler for Windows
 
-**0.2.0 — initial account-aware SQLite conversation catalogue; Windows build/runtime verification pending.**
+**0.2.1 — bundled static SQLite, build correction only; Windows build/runtime verification pending.**
 
 Native C++20 / MFC document-view application with true overlapping MDI child windows and a dockable project tree. It is an independent utility, not an official ChatGPT or OpenAI product.
+
+## V0.2.1 — build correction
+
+SQLite 3.55.0 is compiled as C directly into Scheduler from the unchanged official amalgamation archive in `third_party/sqlite`. MSBuild verifies the archive SHA-256 and extracts it into the configuration-specific intermediate directory before compilation. No Windows SQLite SDK header, import library, DLL, additional package or network download is needed. No schema or application behaviour changes. The two shadowing warnings in Store.cpp and DesktopApp.cpp have been corrected.
 
 ## V0.2.0 — SQLite catalogue and direct discovery
 
 - Existing V0.1.28 execution verification is unchanged; no title-only send, automatic retry or browser fallback. V0.1.28 direct navigation remains unvalidated.
 - Local `%LOCALAPPDATA%\ChatGPTScheduler\catalogue.sqlite` stores account aliases, project and conversation UIDs, names, observed canonical URLs, nullable project membership, discovery and execution verification timestamps. Unknown pasted URLs remain pending. Catalogue discovery is not evidence that the Windows App opened the correct chat.
-- Windows 11 SDK supplies `winsqlite3.h` and `winsqlite3.lib` (OS-provided SQLite; no separate redistributable or vcpkg install). Local settings format 5 retains existing task groups, task drafts and immutable queued jobs; format 4 catalogue is transactionally migrated before the original state file is backed up and upgraded. The tasks SQL table is reserved for the subsequent task-definition migration. Do not delete the format-4 backup.
+- V0.2.1 bundles and statically compiles SQLite instead of using the Windows SQLite SDK. Local settings format 5 retains existing task groups, task drafts and immutable queued jobs; format 4 catalogue is transactionally migrated before the original state file is backed up and upgraded. The tasks SQL table is reserved for the subsequent task-definition migration. Do not delete the format-4 backup.
 - Account aliases are local, manually selected namespaces, not verified ChatGPT account identities. Use Default for your existing account. Additional accounts can be catalogued but execution is blocked until actual account verification is implemented.
 - Full discovery is explicit; the extension can optionally watch for pasted pending links while open on a chosen idle signed-in tab. It only reads public displayed UI; no private API, credentials or cookies. Unknown project names, archived or unloaded chats may remain unresolved. Conflicting known project membership is rejected rather than silently moved.
 - Import/export use consistent SQLite database snapshots, not conversation JSON files. Import merges catalogue records without altering scheduled jobs. Keep exports private.
 
 ### Setup and test
-1. Close Scheduler and pull/build x64 in Visual Studio 2026. Check About 0.2.0.
+1. Close Scheduler and pull/build x64 in Visual Studio 2026. Check About 0.2.1.
 2. Edge: open `edge://extensions`, enable Developer mode, Load unpacked, select the repository's **extension** folder (replace the earlier exporter). Copy the extension ID from Details.
 3. Scheduler: File > Connect Edge catalogue, paste the ID. This creates a per-user native messaging manifest and registry registration pointing at the current Scheduler executable; re-register if moved or switching Debug/Release. The manifest is a required browser configuration JSON file; no conversation JSON file is produced.
 4. In Edge open your signed-in ChatGPT tab with an empty composer. Open the extension panel, keep account alias Default, and click Full discovery. The extension commits directly to SQLite after the sidebar and each verified project scan. The previous page is restored only when safe. An optional checkbox watches for new pending pasted URLs on that same idle tab; turn it off or close the panel before ordinary browser use. Stop disables watching.
@@ -22,7 +26,7 @@ Native C++20 / MFC document-view application with true overlapping MDI child win
 6. Verify navigation with Open target before any harmless scheduled message. Review logs upon failure. No automatic retries following attempted submission.
 7. File > Export SQLite catalogue and Import SQLite catalogue transfer conversation catalogue data between machines. NAS sync remains future work.
 
-Portable tests: `g++ -std=c++20 tests/core_tests.cpp -o core_tests && ./core_tests`, `g++ -std=c++20 tests/catalogue_tests.cpp src/Catalogue.cpp -lsqlite3 -o catalogue_tests && ./catalogue_tests` (Linux SQLite development headers), and `cd extension && npm test`. Windows MFC, native messaging, SQLite SDK linkage and live ChatGPT discovery require device testing.
+Portable tests: `g++ -std=c++20 tests/core_tests.cpp -o core_tests && ./core_tests`, extract the archive and compile `sqlite3.c` with `cc -O2 -DSQLITE_THREADSAFE=1 -DSQLITE_OMIT_LOAD_EXTENSION -c sqlite3.c -o sqlite3.o`, then link the catalogue tests with that object and the extracted header directory using `g++ -std=c++20 -I<extracted-directory> tests/catalogue_tests.cpp src/Catalogue.cpp sqlite3.o -pthread -lm -o catalogue_tests` and run them, and `cd extension && npm test`. Windows MFC, native messaging, bundled SQLite MSBuild extraction/linkage and live ChatGPT discovery require device testing.
 
 ## Build
 

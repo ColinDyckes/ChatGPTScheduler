@@ -29,6 +29,9 @@
   <PropertyGroup>
     <OutDir>$(SolutionDir)bin\$(Platform)\$(Configuration)\</OutDir>
     <IntDir>$(SolutionDir)obj\$(Platform)\$(Configuration)\</IntDir>
+    <SQLiteArchive>$(ProjectDir)third_party\sqlite\sqlite-amalgamation-3550000.zip</SQLiteArchive>
+    <SQLiteExtractDir>$(IntDir)sqlite\</SQLiteExtractDir>
+    <SQLiteSourceDir>$(SQLiteExtractDir)sqlite-amalgamation-3550000\</SQLiteSourceDir>
   </PropertyGroup>
   <ItemDefinitionGroup>
     <ClCompile>
@@ -36,10 +39,11 @@
       <PrecompiledHeader>NotUsing</PrecompiledHeader><SDLCheck>true</SDLCheck>
       <PreprocessorDefinitions>_WINDOWS;NOMINMAX;WINVER=0x0A00;_WIN32_WINNT=0x0A00;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <AdditionalOptions>/utf-8 /permissive- %(AdditionalOptions)</AdditionalOptions>
+      <AdditionalIncludeDirectories>$(SQLiteSourceDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
-      <AdditionalDependencies>winsqlite3.lib;winhttp.lib;windowsapp.lib;comctl32.lib;ole32.lib;shell32.lib;advapi32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>winhttp.lib;windowsapp.lib;comctl32.lib;ole32.lib;shell32.lib;advapi32.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <AdditionalManifestDependencies>type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*';%(AdditionalManifestDependencies)</AdditionalManifestDependencies>
     </Link>
@@ -47,11 +51,29 @@
   <ItemDefinitionGroup Condition="'$(Configuration)'=='Debug'"><ClCompile><RuntimeLibrary>MultiThreadedDebugDLL</RuntimeLibrary></ClCompile></ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)'=='Release'"><ClCompile><RuntimeLibrary>MultiThreadedDLL</RuntimeLibrary><Optimization>MaxSpeed</Optimization></ClCompile></ItemDefinitionGroup>
   <ItemGroup>
+    <ClCompile Include="$(SQLiteSourceDir)sqlite3.c">
+      <CompileAs>CompileAsC</CompileAs>
+      <LanguageStandard>Default</LanguageStandard>
+      <LanguageStandard_C>stdc17</LanguageStandard_C>
+      <WarningLevel>TurnOffAllWarnings</WarningLevel>
+      <SDLCheck>false</SDLCheck>
+      <AdditionalOptions>/utf-8</AdditionalOptions>
+      <PreprocessorDefinitions>SQLITE_THREADSAFE=1;SQLITE_OMIT_LOAD_EXTENSION;_CRT_SECURE_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
     <ClCompile Include="src\App.cpp" /><ClCompile Include="src\Browser.cpp" /><ClCompile Include="src\DesktopApp.cpp" /><ClCompile Include="src\Store.cpp" /><ClCompile Include="src\Catalogue.cpp" /><ClCompile Include="src\CatalogueBridge.cpp" />
     <ClInclude Include="src\Browser.h" /><ClInclude Include="src\DesktopApp.h" /><ClInclude Include="src\Core.h" /><ClInclude Include="src\Store.h" /><ClInclude Include="src\Catalogue.h" /><ClInclude Include="src\CatalogueBridge.h" /><ClInclude Include="src\resource.h" />
     <ResourceCompile Include="src\Scheduler.rc" />
-    <None Include="README.md" /><None Include="tests\core_tests.cpp" /><None Include="tests\catalogue_tests.cpp" />
+    <None Include="third_party\sqlite\sqlite-amalgamation-3550000.zip" /><None Include="third_party\sqlite\README.md" /><None Include="README.md" /><None Include="tests\core_tests.cpp" /><None Include="tests\catalogue_tests.cpp" />
   </ItemGroup>
+  <Target Name="PrepareVendoredSQLite" BeforeTargets="PrepareForBuild;ClCompile">
+    <Error Condition="!Exists('$(SQLiteArchive)')" Text="Bundled SQLite archive is missing. Pull the complete repository." />
+    <GetFileHash Files="$(SQLiteArchive)" Algorithm="SHA256">
+      <Output TaskParameter="Items" ItemName="SQLiteVerifiedArchive" />
+    </GetFileHash>
+    <Error Condition="'%(SQLiteVerifiedArchive.FileHash)' != 'C3408626159420E3096FF78825648787EB92E3E1250ECBAE1EA096CFEB1FD782'" Text="Bundled SQLite archive checksum mismatch." />
+    <Unzip SourceFiles="$(SQLiteArchive)" DestinationFolder="$(SQLiteExtractDir)" SkipUnchangedFiles="true" />
+    <Error Condition="!Exists('$(SQLiteSourceDir)sqlite3.c') Or !Exists('$(SQLiteSourceDir)sqlite3.h')" Text="Bundled SQLite amalgamation extraction incomplete." />
+  </Target>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets" />
 </Project>

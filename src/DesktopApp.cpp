@@ -2093,13 +2093,13 @@ struct Desktop {
                     if(SameElement(parent,main)||SameElement(parent,root))break;
                     scope=parent;
                     if(Type(scope)==UIA_DocumentControlTypeId||Type(scope)==UIA_EditControlTypeId)break;
-                    auto children=Scan(scope,true,true);
+                    auto scopeChildren=Scan(scope,true,true);
                     size_t roles=0,candidates=0,nearestLength=0,nearestNormalized=0;
                     size_t nearestDelta=static_cast<size_t>(-1);
                     bool ownHeading=false,unsafe=false;
                     SubmissionTextMatch best=SubmissionTextMatch::None;
                     std::wstring joined;
-                    for(auto& child:children){
+                    for(auto& child:scopeChildren){
                         auto type=Type(child);
                         if(type==UIA_EditControlTypeId||type==UIA_DocumentControlTypeId){unsafe=true;break;}
                         if(type!=UIA_TextControlTypeId)continue;
