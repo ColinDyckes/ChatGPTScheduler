@@ -39,7 +39,7 @@
     </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
-      <AdditionalDependencies>winhttp.lib;windowsapp.lib;comctl32.lib;ole32.lib;shell32.lib;advapi32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>winsqlite3.lib;winhttp.lib;windowsapp.lib;comctl32.lib;ole32.lib;shell32.lib;advapi32.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <AdditionalManifestDependencies>type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*';%(AdditionalManifestDependencies)</AdditionalManifestDependencies>
     </Link>
@@ -47,10 +47,10 @@
   <ItemDefinitionGroup Condition="'$(Configuration)'=='Debug'"><ClCompile><RuntimeLibrary>MultiThreadedDebugDLL</RuntimeLibrary></ClCompile></ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)'=='Release'"><ClCompile><RuntimeLibrary>MultiThreadedDLL</RuntimeLibrary><Optimization>MaxSpeed</Optimization></ClCompile></ItemDefinitionGroup>
   <ItemGroup>
-    <ClCompile Include="src\App.cpp" /><ClCompile Include="src\Browser.cpp" /><ClCompile Include="src\DesktopApp.cpp" /><ClCompile Include="src\Store.cpp" />
-    <ClInclude Include="src\Browser.h" /><ClInclude Include="src\DesktopApp.h" /><ClInclude Include="src\Core.h" /><ClInclude Include="src\Store.h" /><ClInclude Include="src\resource.h" />
+    <ClCompile Include="src\App.cpp" /><ClCompile Include="src\Browser.cpp" /><ClCompile Include="src\DesktopApp.cpp" /><ClCompile Include="src\Store.cpp" /><ClCompile Include="src\Catalogue.cpp" /><ClCompile Include="src\CatalogueBridge.cpp" />
+    <ClInclude Include="src\Browser.h" /><ClInclude Include="src\DesktopApp.h" /><ClInclude Include="src\Core.h" /><ClInclude Include="src\Store.h" /><ClInclude Include="src\Catalogue.h" /><ClInclude Include="src\CatalogueBridge.h" /><ClInclude Include="src\resource.h" />
     <ResourceCompile Include="src\Scheduler.rc" />
-    <None Include="README.md" /><None Include="tests\core_tests.cpp" />
+    <None Include="README.md" /><None Include="tests\core_tests.cpp" /><None Include="tests\catalogue_tests.cpp" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets" />

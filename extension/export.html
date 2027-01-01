@@ -1,0 +1,12 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>ChatGPT Scheduler Catalogue</title><link rel="stylesheet" href="style.css"></head>
+<body><main>
+  <header><h1>ChatGPT Scheduler Catalogue</h1><span>v0.2.0</span></header>
+  <p>Discover the project and conversation links available in your signed-in ChatGPT browser. Records are sent directly to your local SQLite catalogue. The selected tab is used for the entire export and returned to its original URL when safe. No messages or account data are sent elsewhere.</p>
+  <p class="note">Keep this panel and the ChatGPT tab open. Start with an empty composer, no attachments, and no response generating. Do not navigate or type while exporting.</p>
+  <label for="account">Local account alias (must match the signed-in account)</label><input id="account" value="Default" maxlength="200"><label><input id="watch" type="checkbox"> Automatically look up new pasted URLs while this panel is open (uses this idle ChatGPT tab)</label><div class="buttons"><button id="start">Full discovery</button><button id="pending">Find pending</button><button id="stop" disabled>Stop</button></div>
+  <div class="counts"><div><strong id="projects">0</strong><span>Project candidates</span></div><div><strong id="conversations">0</strong><span>Conversations</span></div></div>
+  <p id="status" role="status" aria-live="polite">Ready. Select your already signed-in ChatGPT tab and open its Projects sidebar.</p>
+  <details><summary>Discovery details</summary><pre id="details"></pre></details>
+  <p class="note">The scanner reads normal displayed lists only. It cannot guarantee that hidden, archived or unloaded chats are included. If verification is required, it stops; complete sign-in normally before trying again.</p>
+</main><script type="module" src="export.js"></script></body></html>

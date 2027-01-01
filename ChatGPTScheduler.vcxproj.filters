@@ -10,6 +10,10 @@
     <ClCompile Include="src\App.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="src\Browser.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="src\DesktopApp.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="src\Catalogue.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="src\CatalogueBridge.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClInclude Include="src\Catalogue.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="src\CatalogueBridge.h"><Filter>Header Files</Filter></ClInclude>
     <ClCompile Include="src\Store.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClInclude Include="src\Browser.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="src\DesktopApp.h"><Filter>Header Files</Filter></ClInclude>
@@ -17,6 +21,7 @@
     <ClInclude Include="src\Store.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="src\resource.h"><Filter>Header Files</Filter></ClInclude>
     <ResourceCompile Include="src\Scheduler.rc"><Filter>Resource Files</Filter></ResourceCompile>
+    <None Include="tests\catalogue_tests.cpp"><Filter>Tests</Filter></None>
     <None Include="tests\core_tests.cpp"><Filter>Tests</Filter></None>
     <None Include="README.md" />
   </ItemGroup>

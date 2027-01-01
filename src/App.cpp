@@ -23,6 +23,8 @@
 #include <winrt/Windows.Data.Json.h>
 #include "Core.h"
 #include "Store.h"
+#include "Catalogue.h"
+#include "CatalogueBridge.h"
 #include "Browser.h"
 #include "DesktopApp.h"
 #include "resource.h"
@@ -74,6 +76,10 @@ public:
     afx_msg void NewProject();
     afx_msg void ImportProjects();
     afx_msg void ImportCatalog();
+    afx_msg void ExportCatalog();
+    afx_msg void RefreshCatalog();
+    afx_msg void ConnectCatalog();
+    std::filesystem::path CataloguePath() const{return statePath.parent_path()/L"catalogue.sqlite";}
     afx_msg void About();
     afx_msg void LoginEdge();
     afx_msg void LoginChrome();
@@ -327,17 +333,19 @@ END_MESSAGE_MAP()
 class ProjectView:public CScrollView{
     DECLARE_DYNCREATE(ProjectView)
     CFont font;
-    CStatic labels[15], status;
+    CStatic labels[16], status;
     CEdit name,chatgptName,projectUrl,chatUrl,taskName,prompt,delay;
-    CComboBox target,projectChoice,browser,task,model,effort,when;
+    CComboBox target,projectChoice,browser,task,model,effort,when,accountChoice;
+    ImportedCatalog catalog;
     bool hasLatest=false;
     int lastConversationSelection=0;
     static constexpr DWORD_PTR kConversationHeading=static_cast<DWORD_PTR>(-2);
     CDateTimeCtrl datetime;
-    CButton saveProject,openBrowser,newTask,saveTask,deleteTask,submit,schedule,importJson;
+    CButton saveProject,openBrowser,newTask,saveTask,deleteTask,submit,schedule,refreshList,pasteUrl;
     int taskIndex=0;
     bool ready=false,refreshing=false,layingOut=false,dirty=false;
-    static constexpr UINT_PTR kSaveTimer=0x53415645;
+    static constexpr UINT_PTR kSaveTimer=0x53415645,kCatalogueTimer=0x43415441;
+    std::filesystem::file_time_type catalogueStamp{};
     uint64_t Id()const{return static_cast<ProjectDoc*>(m_pDocument)->projectId;}
     Project* P()const{return app.store.Find(Id());}
     void Text(CWnd& w,const std::wstring& s){w.SetWindowText(Cs(s));}
@@ -352,7 +360,7 @@ class ProjectView:public CScrollView{
         int w=std::max(620,MulDiv(rect.Width(),96,static_cast<int>(dpi?dpi:96)));
         const bool manualProject=projectChoice.GetCurSel()==1;
         const bool manualChat=target.GetCurSel()==(hasLatest?1:0);
-        SetScrollSizes(MM_TEXT,CSize(d(620),d(630+(manualProject?68:0)+(manualChat?34:0))));
+        SetScrollSizes(MM_TEXT,CSize(d(620),d(732+(manualProject?68:0))));
         auto scroll=GetScrollPosition();int f=188,r=w-18,full=r-f;
         auto move=[&](CWnd& c,int x,int y,int width,int h){c.MoveWindow(d(x)-scroll.x,d(y)-scroll.y,std::max(1,d(width)),std::max(1,d(h)));};
         auto field=[&](int i,CWnd& c,int y,int width,int h=30){move(labels[i],18,y+5,167,26);move(c,f,y,width,h);};
@@ -360,12 +368,13 @@ class ProjectView:public CScrollView{
         auto showField=[&](int i,CWnd& c,bool visible){show(labels[i],visible);show(c,visible);};
         int y=16;
         field(0,name,y,full-121);move(saveProject,r-111,y,111,30);y+=34;
-        field(14,projectChoice,y,full-121,250);move(importJson,r-111,y,111,30);y+=34;
+        field(15,accountChoice,y,full-121,180);move(refreshList,r-111,y,111,30);y+=34;
+        field(14,projectChoice,y,full,250);y+=34;
         showField(1,chatgptName,manualProject);showField(2,projectUrl,manualProject);
         if(manualProject){field(1,chatgptName,y,full);y+=34;field(2,projectUrl,y,full);y+=34;}
-        field(4,target,y,full-155,250);move(openBrowser,r-145,y,145,30);y+=34;
-        showField(3,chatUrl,manualChat);
-        if(manualChat){field(3,chatUrl,y,full);y+=34;}
+        field(4,target,y,full-155,250);move(pasteUrl,r-145,y,145,30);y+=34;
+        move(openBrowser,r-145,y,145,30);y+=34;
+        showField(3,chatUrl,true);chatUrl.SetReadOnly(!manualChat);field(3,chatUrl,y,full);y+=34;
         field(5,browser,y,full,180);y+=34;
         field(6,task,y,full-242,220);
         move(newTask,r-234,y,74,30);move(saveTask,r-154,y,74,30);move(deleteTask,r-74,y,74,30);y+=34;
@@ -386,7 +395,7 @@ class ProjectView:public CScrollView{
     Project CurrentProject(){
         Project p=*P();p.name=Trim(Get(name));p.chatgptProjectName=Trim(Get(chatgptName));p.projectUrl=Trim(Get(projectUrl));p.chatUrl=Trim(Get(chatUrl));
         p.delay=Get(delay);p.scheduleMode=when.GetCurSel()==1?1:0;p.selectedTask=taskIndex;CTime date;if(datetime.GetTime(date)==GDT_VALID)p.scheduledDate=date.GetTime();
-        p.latest=hasLatest&&target.GetCurSel()==0;p.browser=browser.GetCurSel()==2?Browser::DesktopApp:browser.GetCurSel()==1?Browser::Chrome:Browser::Edge;return p;
+        p.account=Get(accountChoice);if(p.account.empty())p.account=L"Default";p.latest=hasLatest&&target.GetCurSel()==0;p.browser=browser.GetCurSel()==2?Browser::DesktopApp:browser.GetCurSel()==1?Browser::Chrome:Browser::Edge;return p;
     }
     bool ValidTask(const Task&t){return !t.name.empty()&&!Trim(t.prompt).empty()&&!t.model.empty()&&!t.effort.empty();}
     bool CanChangeTask(){return FlushEdits();}
@@ -408,7 +417,7 @@ class ProjectView:public CScrollView{
         const auto root=Get(projectUrl);
         const auto wanted=ParseUrl(url);
         auto addChat=[&](size_t i,bool grouped){
-            const auto& c=app.store.catalog.chats[i];
+            const auto& c=catalog.chats[i];
             auto u=ParseUrl(c.url);if(!u)return;
             // Include an ID suffix to distinguish duplicate conversation titles.
             auto label=(grouped?L"    ":L"")+c.name+L" ["+u->conversation.substr(0,8)+L"]";
@@ -417,27 +426,29 @@ class ProjectView:public CScrollView{
             if(!latest&&wanted&&wanted->conversation==u->conversation&&(wanted->project==u->project||(!hasLatest&&wanted->project.empty())))selected=row;
         };
         if(!hasLatest){
-            for(const auto& group:GroupCatalogChats(app.store.catalog)){
+            for(const auto& group:GroupCatalogChats(catalog)){
                 int heading=target.AddString(Cs(L"— "+group.label+L" —"));
                 if(heading>=0)target.SetItemData(heading,kConversationHeading);
                 for(auto i:group.chats)addChat(i,true);
             }
         }else{
-            for(size_t i=0;i<app.store.catalog.chats.size();++i)
-                if(InCatalogProject(app.store.catalog.chats[i],root))addChat(i,false);
+            for(size_t i=0;i<catalog.chats.size();++i)
+                if(InCatalogProject(catalog.chats[i],root))addChat(i,false);
         }
         lastConversationSelection=selected;
         target.SetCurSel(selected);Text(chatUrl,url);
         refreshing=previous;
     }
     void FillProjects(const Project& p){
+        catalog=CatalogueDb(app.CataloguePath()).Read(p.account);
+        std::error_code ec;catalogueStamp=std::filesystem::last_write_time(app.CataloguePath(),ec);
         projectChoice.ResetContent();
         projectChoice.AddString(L"None - direct conversation");
         projectChoice.AddString(L"Enter project name / URL manually...");
         int selected=p.projectUrl.empty()&&!p.latest?0:1;
         auto wanted=ProjectPage(p.projectUrl);
-        for(size_t i=0;i<app.store.catalog.projects.size();++i){
-            const auto& item=app.store.catalog.projects[i];auto u=ProjectPage(item.url);if(!u)continue;
+        for(size_t i=0;i<catalog.projects.size();++i){
+            const auto& item=catalog.projects[i];auto u=ProjectPage(item.url);if(!u)continue;
             auto label=(item.name.empty()?std::wstring(L"Unnamed project"):item.name)+L" ["+u->project.substr(4,8)+L"]";
             int row=projectChoice.AddString(Cs(label));if(row<0)continue;
             projectChoice.SetItemData(row,static_cast<DWORD_PTR>(i));
@@ -450,12 +461,39 @@ class ProjectView:public CScrollView{
     void LoadProject(){
         auto p=P();if(!ready||!p)return;UiTrace("Project view load begin");refreshing=true;
         Text(name,p->name);Text(chatgptName,p->chatgptProjectName);Text(projectUrl,p->projectUrl);Text(chatUrl,p->chatUrl);
-        FillProjects(*p);browser.SetCurSel(static_cast<int>(p->browser));
+        try{CatalogueDb db(app.CataloguePath());accountChoice.ResetContent();for(const auto& a:db.Accounts())accountChoice.AddString(Cs(a));if(accountChoice.FindStringExact(-1,Cs(p->account))==CB_ERR)accountChoice.AddString(Cs(p->account));accountChoice.SetCurSel(accountChoice.FindStringExact(-1,Cs(p->account)));FillProjects(*p);}catch(...){SetStatus(L"Catalogue unavailable.");refreshing=false;return;}browser.SetCurSel(static_cast<int>(p->browser));
         when.SetCurSel(p->scheduleMode);Text(delay,p->delay);
         if(p->scheduledDate>0){CTime date(static_cast<__time64_t>(p->scheduledDate));datetime.SetTime(&date);}
         taskIndex=p->selectedTask;LoadTask();refreshing=false;dirty=false;Layout();
         SetStatus(L"Ready. Select a project or None, then a conversation.");
         UiTrace("Project view load end");
+    }
+    void ReloadCatalogueIfChanged(){
+        if(!ready||!P()||dirty||refreshing||app.Busy()||UiMenuActive()||accountChoice.GetDroppedState()||projectChoice.GetDroppedState()||target.GetDroppedState())return;
+        std::error_code ec;auto stamp=std::filesystem::last_write_time(app.CataloguePath(),ec);if(ec||stamp==catalogueStamp)return;
+        try{
+            auto p=CurrentProject();CatalogueDb db(app.CataloguePath());
+            auto u=ParseUrl(p.chatUrl);
+            bool change=false;
+            if(!p.latest&&u&&ConversationUuid(u->conversation)){
+                auto hit=db.Find(p.account,p.chatUrl);
+                if(hit&&hit->discovered&&p.projectUrl.empty()){
+                    // Preserve direct identity; only upgrade the URL if the scanner
+                    // actually supplied a scoped version for this exact UID.
+                    if(ProjectPage(hit->url)){p.chatUrl=hit->url;p.projectUrl=hit->projectUrl;change=true;}
+                    if(p.chatgptProjectName!=hit->projectName){p.chatgptProjectName=hit->projectName;change=true;}
+                }
+            }
+            refreshing=true;accountChoice.ResetContent();for(const auto& a:db.Accounts())accountChoice.AddString(Cs(a));
+            if(accountChoice.FindStringExact(-1,Cs(p.account))==CB_ERR)accountChoice.AddString(Cs(p.account));
+            accountChoice.SetCurSel(accountChoice.FindStringExact(-1,Cs(p.account)));
+            Text(projectUrl,p.projectUrl);Text(chatgptName,p.chatgptProjectName);Text(chatUrl,p.chatUrl);FillProjects(p);
+            refreshing=false;Layout();if(change){MarkDirty();FlushEdits();}
+            SetStatus(L"Conversation catalogue refreshed.");
+        }catch(...){refreshing=false;catalogueStamp=stamp;SetStatus(L"Catalogue refresh failed; use Refresh list to retry.");}
+    }
+    void ApplyAccountChoice(){
+        if(refreshing||!P())return;refreshing=true;try{auto p=CurrentProject();p.projectUrl.clear();p.chatUrl.clear();p.chatgptProjectName.clear();p.latest=false;Text(projectUrl,L"");Text(chatUrl,L"");Text(chatgptName,L"");FillProjects(p);refreshing=false;Layout();MarkDirty();}catch(...){refreshing=false;LoadProject();Message(L"Could not read this account catalogue.");}
     }
     void ApplyProjectChoice(){
         if(refreshing)return;
@@ -463,8 +501,8 @@ class ProjectView:public CScrollView{
         if(selected==0){Text(projectUrl,L"");Text(chatgptName,L"");}
         else if(selected>=2){
             auto i=projectChoice.GetItemData(selected);
-            if(i<app.store.catalog.projects.size()){
-                const auto& p=app.store.catalog.projects[i];Text(projectUrl,p.url);Text(chatgptName,p.name);
+            if(i<catalog.projects.size()){
+                const auto& p=catalog.projects[i];Text(projectUrl,p.url);Text(chatgptName,p.name);
             }
         }
         FillConversations(selected!=0,L"");refreshing=false;Layout();MarkDirty();
@@ -488,19 +526,45 @@ class ProjectView:public CScrollView{
         lastConversationSelection=selected;
         if(selected>manual){
             auto i=target.GetItemData(selected);
-            if(i<app.store.catalog.chats.size()){
-                const auto& c=app.store.catalog.chats[i];auto u=ParseUrl(c.url);
+            if(i<catalog.chats.size()){
+                const auto& c=catalog.chats[i];auto u=ParseUrl(c.url);
                 // No project was requested, so use the app-style conversation-ID
                 // URL. A selected project retains the exported scoped address.
                 Text(chatUrl,!hasLatest&&u?L"https://chatgpt.com/c/"+u->conversation:c.url);
+                if(hasLatest&&u&&u->project.empty()&&browser.GetCurSel()==2){
+                    // The catalogue project is a filter, not a verified scoped URL.
+                    // Select the exact direct UID route instead of manufacturing scope.
+                    refreshing=true;projectChoice.SetCurSel(0);Text(projectUrl,L"");Text(chatgptName,L"");
+                    FillConversations(false,c.url);refreshing=false;
+                    SetStatus(L"Unscoped link selected as an exact direct conversation target.");
+                }
             }
         }else Text(chatUrl,L"");
         Layout();MarkDirty();
+    }
+    bool ResolveCatalogueTarget(Project& p){
+        if(p.latest)return true;
+        auto parsed=ParseUrl(p.chatUrl);
+        if(!parsed||!ConversationUuid(parsed->conversation)){Message(L"Enter a full ChatGPT conversation UUID URL.");return false;}
+        try{
+            CatalogueDb db(app.CataloguePath());auto c=db.Remember(p.account,p.chatUrl);
+            // Jobs store an immutable execution snapshot. Resolve the latest
+            // known URL by account + UUID at queue/open time without downgrading
+            // any explicit scope or treating discovery as live verification.
+            if(!parsed->project.empty()){
+                auto current=ParseUrl(c.url);if(!current||!SameProject(*parsed,*current))throw std::runtime_error("Conflicting scope");
+                p.chatUrl=c.url;
+                if(auto root=ProjectPage(p.projectUrl);root&&SameProject(*root,*current)){p.projectUrl=c.projectUrl;if(!c.projectName.empty())p.chatgptProjectName=c.projectName;}
+            }else p.chatUrl=parsed->canonical;
+            return true;
+        }catch(...){Message(L"Catalogue identity could not be resolved. No job created.");return false;}
     }
     bool SaveProjectFields(){return FlushEdits(true);}
     void Queue(bool immediate){
         if(!P())return;
         if(!FlushEdits(true))return;auto p=CurrentProject();auto t=CurrentTask();
+        if(p.account!=L"Default"){Message(L"Additional account catalogues are supported, but execution requires account verification in a future revision.");return;}
+        if(!ResolveCatalogueTarget(p))return;
         Job j;j.projectId=p.id;j.projectName=p.name;j.chatgptProjectName=p.chatgptProjectName;j.name=p.name+L" / "+t.name;j.projectUrl=p.projectUrl;if(auto u=ProjectPage(p.projectUrl))j.projectUrl=u->canonical;j.chatUrl=p.chatUrl;j.latest=p.latest;j.browser=p.browser;j.task=std::move(t);UseDirectNativeSpecific(j);j.due=Now();
         if(Trim(Get(name)).empty()||!ValidTask(j.task)||!ValidJob(j)){Message(L"Enter a project URL, or select native Specific with a conversation URL, and a valid task.");return;}
         if(!immediate){
@@ -517,6 +581,7 @@ class ProjectView:public CScrollView{
         if(app.Queue(std::move(j)))SetStatus(immediate?L"Execution queued. See the job list.":L"One-shot task scheduled. See the job list.");
     }
 public:
+    void RefreshCatalogueNow(){catalogueStamp={};ReloadCatalogueIfChanged();}
     bool FlushEdits(bool explicitSave=false){
         if(!ready||!P()||refreshing)return true;
         KillTimer(kSaveTimer);
@@ -555,10 +620,10 @@ protected:
         LOGFONTW lf{};const UINT dpi=::GetDpiForWindow(m_hWnd);
         lf.lfHeight=-MulDiv(10,static_cast<int>(dpi?dpi:96),72);
         wcscpy_s(lf.lfFaceName,L"Segoe UI");font.CreateFontIndirect(&lf);
-        const wchar_t* titles[]={L"Local task group:",L"ChatGPT project name:",L"Project URL:",L"Conversation URL:",L"Conversation:",L"Backend:",L"Saved task:",L"Task name:",L"Task command:",L"Model:",L"Reasoning:",L"Schedule mode:",L"Delay (h:m:s):",L"Local date / time:",L"Project:"};
-        for(int i=0;i<15;++i){labels[i].Create(titles[i],WS_CHILD|WS_VISIBLE,CRect(),this);labels[i].SetFont(&font);}
+        const wchar_t* titles[]={L"Local task group:",L"ChatGPT project name:",L"Project URL:",L"Conversation URL:",L"Conversation:",L"Backend:",L"Saved task:",L"Task name:",L"Task command:",L"Model:",L"Reasoning:",L"Schedule mode:",L"Delay (h:m:s):",L"Local date / time:",L"Project:",L"Account (local alias):"};
+        for(int i=0;i<16;++i){labels[i].Create(titles[i],WS_CHILD|WS_VISIBLE,CRect(),this);labels[i].SetFont(&font);}
         AddEdit(name,IDC_PROJECT_NAME);AddEdit(chatgptName,IDC_CHATGPT_PROJECT_NAME);AddEdit(projectUrl,IDC_PROJECT_URL);AddEdit(chatUrl,IDC_CHAT_URL);AddEdit(taskName,IDC_TASK_NAME);AddEdit(prompt,IDC_PROMPT,true);AddEdit(delay,IDC_DELAY);
-        AddCombo(projectChoice,IDC_CATALOG_PROJECT);AddCombo(target,IDC_TARGET);AddButton(importJson,IDC_IMPORT_JSON,L"Import JSON...");
+        AddCombo(accountChoice,IDC_CATALOG_ACCOUNT);AddCombo(projectChoice,IDC_CATALOG_PROJECT);AddCombo(target,IDC_TARGET);AddButton(refreshList,IDC_REFRESH_CATALOGUE,L"Refresh list");AddButton(pasteUrl,IDC_PASTE_URL,L"Paste URL");
         AddCombo(browser,IDC_BROWSER);browser.AddString(L"Microsoft Edge");browser.AddString(L"Google Chrome");browser.AddString(L"ChatGPT Windows app (experimental)");
         AddCombo(task,IDC_TASK);AddCombo(model,IDC_MODEL,true);model.AddString(L"GPT-6.2 Sol");model.AddString(L"GPT-6.3 Astra");
         AddCombo(effort,IDC_EFFORT,true);for(auto t:{L"Instant",L"Low",L"Light",L"Medium",L"High",L"Extra High"})effort.AddString(t);
@@ -568,7 +633,7 @@ protected:
         AddButton(saveProject,IDC_SAVE_PROJECT,L"Save project");AddButton(openBrowser,IDC_OPEN_BROWSER,L"Open target");AddButton(newTask,IDC_NEW_TASK,L"New");AddButton(saveTask,IDC_SAVE_TASK,L"Save");
         AddButton(deleteTask,IDC_DELETE_TASK,L"Delete");AddButton(submit,IDC_SEND,L"Submit now");AddButton(schedule,IDC_SCHEDULE,L"Schedule");
         status.Create(L"Ready",WS_CHILD|WS_VISIBLE,CRect(),this,IDC_STATUS);status.SetFont(&font);
-        ready=true;SetScrollSizes(MM_TEXT,CSize(Px(m_hWnd,620),Px(m_hWnd,684)));Layout();LoadProject();
+        ready=true;SetTimer(kCatalogueTimer,2000,nullptr);SetScrollSizes(MM_TEXT,CSize(Px(m_hWnd,620),Px(m_hWnd,684)));Layout();LoadProject();
         UiTrace("MDI view initialization end");
     }
     void OnUpdate(CView*,LPARAM,CObject*)override{LoadProject();}
@@ -582,17 +647,38 @@ protected:
     afx_msg void OnTaskSelect(){if(!refreshing){int i=task.GetCurSel();if(i>=0&&i!=taskIndex){SelectTask(i);task.SetCurSel(taskIndex);}}}
     afx_msg void OnFieldChanged(){MarkDirty();}
     afx_msg void OnDateChanged(NMHDR*,LRESULT* r){*r=0;MarkDirty();}
-    afx_msg void OnTimer(UINT_PTR n){if(n==kSaveTimer){KillTimer(n);FlushEdits();}else CScrollView::OnTimer(n);}
+    afx_msg void OnTimer(UINT_PTR n){if(n==kSaveTimer){KillTimer(n);FlushEdits();}else if(n==kCatalogueTimer)ReloadCatalogueIfChanged();else CScrollView::OnTimer(n);}
 
     afx_msg void OnSaveProject(){SaveProjectFields();}
-    afx_msg void OnImportJson(){app.ImportCatalog();}
+    afx_msg void OnImportJson(){app.RefreshCatalog();}
+    afx_msg void OnPasteUrl(){
+        if(!P()||!FlushEdits()||app.Busy())return;
+        std::wstring url;
+        if(!::OpenClipboard(m_hWnd)){Message(L"Clipboard unavailable.");return;}
+        if(auto h=::GetClipboardData(CF_UNICODETEXT)){
+            auto size=GlobalSize(h)/sizeof(wchar_t);if(size&&size<=32768)if(auto ptr=static_cast<const wchar_t*>(GlobalLock(h))){
+                auto end=std::find(ptr,ptr+size,L'\0');if(end!=ptr+size)url.assign(ptr,end);GlobalUnlock(h);
+            }
+        }
+        ::CloseClipboard();
+        url=Trim(url);auto parsed=ParseUrl(url);
+        if(!parsed||!ConversationUuid(parsed->conversation)){Message(L"Copy a ChatGPT conversation URL using Copy link first.");return;}
+        try{
+            auto p=CurrentProject();CatalogueDb db(app.CataloguePath());auto c=db.Remember(p.account,url);
+            // Only apply an explicitly encoded scope. A bare URL remains a direct target.
+            p.chatUrl=c.url;p.latest=false;p.projectUrl=ProjectPage(c.url)?c.projectUrl:L"";p.chatgptProjectName=c.projectName;
+            refreshing=true;Text(projectUrl,p.projectUrl);Text(chatgptName,p.chatgptProjectName);Text(chatUrl,p.chatUrl);FillProjects(p);browser.SetCurSel(2);refreshing=false;
+            Layout();MarkDirty();if(!FlushEdits(true))return;
+            SetStatus(c.discovered?L"Catalogue match: target populated. Live navigation still requires verification.":L"URL saved. Awaiting title discovery; use Edge catalogue panel > Find pending.");
+        }catch(...){refreshing=false;Message(L"Could not save this URL (invalid or conflicting catalogue identity).");}
+    }
     afx_msg void OnOpenBrowser(){
-        if(!P()||!FlushEdits(true))return;auto p=CurrentProject();if(p.browser==Browser::DesktopApp){
+        if(!P()||!FlushEdits(true))return;auto p=CurrentProject();if(p.account!=L"Default"){Message(L"Execution and live target navigation for additional account aliases are deferred until account verification is implemented.");return;}if(!ResolveCatalogueTarget(p))return;if(p.browser==Browser::DesktopApp){
             if(app.Busy()){Message(L"Wait for the running job before testing navigation.");return;}
             Job j;j.projectId=p.id;j.projectName=p.name;j.chatgptProjectName=p.chatgptProjectName;j.browser=p.browser;j.latest=p.latest;j.chatUrl=p.chatUrl;j.task=CurrentTask();
             j.projectUrl=p.projectUrl;if(auto u=ProjectPage(p.projectUrl))j.projectUrl=u->canonical;UseDirectNativeSpecific(j);
             if(!ValidJob(j)){Message(L"Enter a project URL, or select native Specific with a conversation URL, and a valid task.");return;}
-            try{auto f=std::async(std::launch::async,[j]{std::wstring m;VerifyDesktopTarget(j,m);return m;});Message(f.get());}
+            try{auto f=std::async(std::launch::async,[j]{std::wstring m;bool ok=VerifyDesktopTarget(j,m);return std::make_pair(ok,m);});auto [ok,m]=f.get();if(ok&&!j.latest)try{CatalogueDb(app.CataloguePath()).MarkVerified(p.account,j.chatUrl,false);}catch(...){}Message(m);}
             catch(...){Message(L"Could not test target navigation.");}return;
         }auto url=p.latest?p.projectUrl:p.chatUrl;
         if(url.empty()){url=L"https://chatgpt.com/";}
@@ -635,7 +721,9 @@ BEGIN_MESSAGE_MAP(ProjectView,CScrollView)
     ON_EN_CHANGE(IDC_DELAY,OnFieldChanged)
     ON_CBN_SELCHANGE(IDC_TARGET,ApplyConversationChoice)
     ON_CBN_SELCHANGE(IDC_CATALOG_PROJECT,ApplyProjectChoice)
-    ON_BN_CLICKED(IDC_IMPORT_JSON,OnImportJson)
+    ON_CBN_SELCHANGE(IDC_CATALOG_ACCOUNT,ApplyAccountChoice)
+    ON_BN_CLICKED(IDC_PASTE_URL,OnPasteUrl)
+    ON_BN_CLICKED(IDC_REFRESH_CATALOGUE,OnImportJson)
     ON_CBN_SELCHANGE(IDC_BROWSER,OnFieldChanged)
     ON_CBN_SELCHANGE(IDC_MODEL,OnFieldChanged)
     ON_CBN_EDITCHANGE(IDC_MODEL,OnFieldChanged)
@@ -664,6 +752,9 @@ BEGIN_MESSAGE_MAP(SchedulerApp,CWinAppEx)
     ON_COMMAND(ID_PROJECT_NEW,NewProject)
     ON_COMMAND(ID_PROJECT_IMPORT,ImportProjects)
     ON_COMMAND(ID_CATALOG_IMPORT,ImportCatalog)
+    ON_COMMAND(ID_CATALOG_EXPORT,ExportCatalog)
+    ON_COMMAND(ID_CATALOG_REFRESH,RefreshCatalog)
+    ON_COMMAND(ID_CATALOG_CONNECT,ConnectCatalog)
     ON_COMMAND(ID_APP_ABOUT_CUSTOM,About)
     ON_COMMAND(ID_BROWSER_LOGIN_EDGE,LoginEdge)
     ON_COMMAND(ID_BROWSER_LOGIN_CHROME,LoginChrome)
@@ -676,7 +767,8 @@ BEGIN_MESSAGE_MAP(SchedulerApp,CWinAppEx)
 END_MESSAGE_MAP()
 
 BOOL SchedulerApp::InitInstance(){
-    UiTrace("Scheduler V0.1.28 InitInstance begin");
+    if(IsCatalogueHostInvocation()){RunCatalogueHost();return FALSE;}
+    UiTrace("Scheduler V0.2.0 InitInstance begin");
     // Set system-DPI awareness before creating the main window (fixed-DPI desktop).
     ::SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_SYSTEM_AWARE);
     INITCOMMONCONTROLSEX ic{sizeof(ic),ICC_WIN95_CLASSES|ICC_DATE_CLASSES|ICC_STANDARD_CLASSES};InitCommonControlsEx(&ic);
@@ -688,6 +780,10 @@ BOOL SchedulerApp::InitInstance(){
     try{statePath=LocalDirectory()/L"state.dat";}catch(...){Message(L"Could not create the private application data directory.");return FALSE;}
     UiTrace("State/catalogue load begin");
     std::wstring error;if(!store.Load(statePath,error)){UiTrace("State/catalogue load failed");Message(error,MB_OK|MB_ICONERROR);return FALSE;}
+    try{
+        CatalogueDb db(CataloguePath());
+        if(store.legacyVersion==4){db.Merge(L"Default",store.catalog);store.catalog={};if(!Save())return FALSE;}
+    }catch(...){Message(L"SQLite catalogue creation or migration failed. Original settings preserved.",MB_OK|MB_ICONERROR);return FALSE;}
     UiTrace("State/catalogue load end");
     bool recovery=false;
     for(auto& j:store.jobs){auto previous=j.state;RecoverJob(j,Now());recovery|=previous!=j.state;}
@@ -712,7 +808,7 @@ BOOL SchedulerApp::InitInstance(){
     if(!store.projects.empty()){UiTrace("Initial project open begin");OpenProject(store.projects.front().id);UiTrace("Initial project open end");}
     UiTrace("InitInstance complete");return TRUE;
 }
-int SchedulerApp::ExitInstance(){UiTrace("Scheduler ExitInstance");if(mutex)CloseHandle(mutex);return CWinAppEx::ExitInstance();}
+int SchedulerApp::ExitInstance(){if(IsCatalogueHostInvocation())return CWinAppEx::ExitInstance();UiTrace("Scheduler ExitInstance");if(mutex)CloseHandle(mutex);return CWinAppEx::ExitInstance();}
 bool SchedulerApp::Save(bool notify){
     std::wstring error;if(store.Save(statePath,error))return true;if(notify)Message(error,MB_OK|MB_ICONERROR);return false;
 }
@@ -750,76 +846,34 @@ void SchedulerApp::ImportProjects(){
     if(store.projects.size()==before){Message(L"No new project names found.");return;}
     if(!Save()){store.projects.resize(before);return;}Refresh();OpenProject(store.projects[before].id);
 }
+void SchedulerApp::RefreshCatalog(){
+    if(!FlushProjects())return;
+    if(docTemplate){auto pos=docTemplate->GetFirstDocPosition();while(pos){auto d=docTemplate->GetNextDoc(pos);auto vp=d->GetFirstViewPosition();while(vp)static_cast<ProjectView*>(d->GetNextView(vp))->RefreshCatalogueNow();}}
+    Refresh();
+}
 void SchedulerApp::ImportCatalog(){
-    CFileDialog dlg(TRUE,L"json",nullptr,OFN_FILEMUSTEXIST|OFN_HIDEREADONLY,L"ChatGPT catalogue (*.json)|*.json||");
+    CFileDialog dlg(TRUE,L"sqlite",nullptr,OFN_FILEMUSTEXIST|OFN_HIDEREADONLY,L"SQLite catalogue (*.sqlite)|*.sqlite||");
     if(dlg.DoModal()!=IDOK||!FlushProjects())return;
-    try{
-        auto path=std::filesystem::path(dlg.GetPathName().GetString());
-        const auto size=std::filesystem::file_size(path);
-        if(!size||size>32*1024*1024){Message(L"Catalogue must be a non-empty JSON file of at most 32 MiB.");return;}
-        std::ifstream in(path,std::ios::binary);
-        std::string bytes(static_cast<size_t>(size),'\0');
-        if(!in.read(bytes.data(),static_cast<std::streamsize>(size))||in.peek()!=std::char_traits<char>::eof()){
-            Message(L"Could not read the complete catalogue.");return;
-        }
-        if(bytes.starts_with("\xef\xbb\xbf"))bytes.erase(0,3);
-        int n=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,bytes.data(),static_cast<int>(bytes.size()),nullptr,0);
-        if(n<=0){Message(L"Catalogue must be valid UTF-8.");return;}
-        std::wstring wide(n,L'\0');
-        MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,bytes.data(),static_cast<int>(bytes.size()),wide.data(),n);
-        // Parse on a separate WinRT apartment; never invoke browser or app automation.
-        auto future=std::async(std::launch::async,[wide=std::move(wide),catalog=store.catalog]() mutable {
-            using namespace winrt::Windows::Data::Json;
-            winrt::init_apartment(winrt::apartment_type::multi_threaded);
-            struct Apartment{~Apartment(){winrt::uninit_apartment();}} apartment;
-            auto doc=JsonObject::Parse(winrt::hstring(wide));
-            double schema=doc.GetNamedNumber(L"schemaVersion",0);
-            if(schema!=1&&schema!=2)throw std::runtime_error("Unsupported schema");
-            auto get=[](const JsonObject& o,const wchar_t* key){
-                auto v=o.GetNamedValue(key,JsonValue::CreateNullValue());
-                if(v.ValueType()==JsonValueType::Null)return std::wstring{};
-                auto h=v.GetString();return std::wstring(h.c_str(),h.size());
-            };
-            auto projects=doc.GetNamedArray(L"projects"),unassigned=doc.GetNamedArray(L"unassignedConversations");
-            if(projects.Size()>5000||unassigned.Size()>100000)throw std::runtime_error("Too many entries");
-            size_t rejected=0,seen=0;
-            auto chat=[&](const JsonObject& o,const std::wstring& parent){
-                ++seen;if(seen>100000)throw std::runtime_error("Too many conversations");
-                auto url=get(o,L"url"),name=get(o,L"name"),id=get(o,L"id");
-                auto parsed=ParseUrl(url);
-                if(!parsed||parsed->conversation.empty()||(!id.empty()&&id!=parsed->conversation)||!catalog.AddChat(name,url,parent))++rejected;
-            };
-            for(auto const& v:projects){
-                auto p=v.GetObject();auto url=get(p,L"url"),name=get(p,L"name"),id=get(p,L"id");
-                auto root=ProjectPage(url);
-                if(!root||(!id.empty()&&!SameProject(*root,ChatUrl{L"g-p-"+id,L"",L""}))){
-                    ++rejected;continue;
-                }
-                if(!catalog.AddProject(name,url)){++rejected;continue;}
-                // Unscoped nested conversations are only associated with a project
-                // when the exporter reports positive project-page verification.
-                auto verified=get(p,L"rootStatus")==L"verified_page";
-                for(auto const& c:p.GetNamedArray(L"conversations")){
-                    auto o=c.GetObject();auto u=ParseUrl(get(o,L"url"));
-                    chat(o,(verified||(u&&!u->project.empty()))?root->canonical:L"");
-                }
-            }
-            for(auto const& c:unassigned)chat(c.GetObject(),L"");
-            std::stable_sort(catalog.projects.begin(),catalog.projects.end(),[](const auto& a,const auto& b){return a.name<b.name;});
-            std::stable_sort(catalog.chats.begin(),catalog.chats.end(),[](const auto& a,const auto& b){return a.name<b.name;});
-            return std::make_pair(std::move(catalog),rejected);
-        });
-        auto [catalog,rejected]=future.get();
-        if(catalog.projects.empty()&&catalog.chats.empty()){Message(L"No usable project or conversation URLs were found.");return;}
-        auto old=std::move(store.catalog);store.catalog=std::move(catalog);
-        bool added=store.projects.empty();
-        if(added){Project p;p.id=store.nextId++;p.name=L"Scheduled tasks";p.latest=false;p.browser=Browser::DesktopApp;store.projects.push_back(p);}
-        if(!Save()){store.catalog=std::move(old);if(added){store.projects.pop_back();--store.nextId;}return;}
-        if(docTemplate){auto pos=docTemplate->GetFirstDocPosition();while(pos)docTemplate->GetNextDoc(pos)->UpdateAllViews(nullptr);}
-        Refresh();if(added)OpenProject(store.projects.front().id);
-        Message(L"Catalogue saved locally: "+std::to_wstring(store.catalog.projects.size())+L" projects, "+
-                std::to_wstring(store.catalog.chats.size())+L" conversations. Rejected entries: "+std::to_wstring(rejected)+L". Existing tasks and queued jobs unchanged.");
-    }catch(...){Message(L"Could not import this catalogue. Use an exporter schema 1 or 2 JSON file. Existing catalogue unchanged.",MB_OK|MB_ICONERROR);}
+    try{CatalogueDb db(CataloguePath());db.Import(std::filesystem::path(dlg.GetPathName().GetString()));RefreshCatalog();Message(L"Catalogue merged. Existing scheduled jobs and task drafts unchanged.");}
+    catch(...){Message(L"Catalogue import failed; existing records preserved.",MB_OK|MB_ICONERROR);}
+}
+void SchedulerApp::ExportCatalog(){
+    CFileDialog dlg(FALSE,L"sqlite",L"ChatGPTCatalogue.sqlite",OFN_HIDEREADONLY,L"SQLite catalogue (*.sqlite)|*.sqlite||");
+    if(dlg.DoModal()!=IDOK)return;
+    try{CatalogueDb db(CataloguePath());db.Export(std::filesystem::path(dlg.GetPathName().GetString()));Message(L"Catalogue snapshot exported. Keep it private; it contains conversation names and URLs.");}
+    catch(...){Message(L"Export failed. Choose a new destination filename.",MB_OK|MB_ICONERROR);}
+}
+class CatalogueConnectDialog:public CDialogEx{
+public:
+    CString extension;
+    CatalogueConnectDialog():CDialogEx(IDD_CATALOG_CONNECT){}
+    void DoDataExchange(CDataExchange* dx)override{CDialogEx::DoDataExchange(dx);DDX_Text(dx,IDC_EXTENSION_ID,extension);}
+};
+void SchedulerApp::ConnectCatalog(){
+    CatalogueConnectDialog d;if(d.DoModal()!=IDOK)return;
+    std::wstring error;
+    if(RegisterCatalogueHost(Trim(std::wstring(d.extension.GetString())),error))Message(L"Edge catalogue connected. Open the extension panel, select the matching local account alias and start discovery.");
+    else Message(error,MB_OK|MB_ICONERROR);
 }
 bool SchedulerApp::Queue(Job j){
     if(!ValidJob(j))return false;j.id=store.nextId++;j.message=L"Waiting for one-shot execution.";
@@ -831,7 +885,7 @@ void SchedulerApp::Pump(){
         if(running.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return;
         Result result{JobState::Uncertain,L"Unexpected worker failure; inspect chat before retrying."};
         try{result=running.get();}catch(...){}
-        for(auto& j:store.jobs)if(j.id==runningId){j.state=result.state;j.message=result.message;j.finished=Now();break;}
+        for(auto& j:store.jobs)if(j.id==runningId){j.state=result.state;j.message=result.message;j.finished=Now();if(result.state==JobState::Submitted&&j.browser==Browser::DesktopApp&&!j.latest)try{CatalogueDb(CataloguePath()).MarkVerified(L"Default",j.chatUrl,true);}catch(...){}break;}
         runningId=0;UiTrace("Worker result received");bool saved=Save(false);Refresh();frame->Status(saved?result.message:L"Execution finished, but status could not be persisted; inspect chat.");return;
     }
     auto it=store.jobs.end();for(auto i=store.jobs.begin();i!=store.jobs.end();++i)if(i->state==JobState::Pending&&i->due<=Now()&&(it==store.jobs.end()||i->due<it->due))it=i;
@@ -877,7 +931,7 @@ void SchedulerApp::DeleteProject(uint64_t id){
     }
     Refresh();
 }
-void SchedulerApp::About(){Message(L"ChatGPT Scheduler 0.1.28\nNative C++20 / MFC MDI.\nIsolated Edge/Chrome and experimental ChatGPT Windows app UI Automation.\nNo credentials stored by the scheduler.");}
+void SchedulerApp::About(){Message(L"ChatGPT Scheduler 0.2.0\nNative C++20 / MFC MDI.\nIsolated Edge/Chrome and experimental ChatGPT Windows app UI Automation.\nNo credentials stored by the scheduler.");}
 void SchedulerApp::InspectApp(){AppDiagnostic(false,false);}
 void SchedulerApp::InspectAppDelayed(){
     if(AfxMessageBox(L"After clicking OK, switch to ChatGPT and open the conversation options menu, model slider or model list within five seconds. Leave it open while the read-only inspection runs. Do not select a menu command.",MB_OKCANCEL|MB_ICONINFORMATION)==IDOK)AppDiagnostic(false,false,true);

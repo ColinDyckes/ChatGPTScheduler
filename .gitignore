@@ -25,3 +25,9 @@ DevToolsActivePort
 *.private.*
 InitialProjects.txt
 *.log
+state.dat.*.bak
+*.sqlite
+*.sqlite-*
+catalogue-native-host.json
+DesktopApp*Diagnostic*.txt
+SchedulerUiDiagnostic*.txt

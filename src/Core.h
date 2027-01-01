@@ -20,6 +20,7 @@ struct Project {
     uint64_t id{};
     std::wstring name, projectUrl, chatUrl;
     std::wstring chatgptProjectName;
+    std::wstring account=L"Default";
     bool latest = true;
     Browser browser = Browser::Edge;
     std::vector<Task> tasks{Task{}};

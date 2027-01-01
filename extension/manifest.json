@@ -1,0 +1,23 @@
+{
+  "manifest_version": 3,
+  "name": "ChatGPT Scheduler Catalogue",
+  "version": "0.2.0",
+  "description": "Discover displayed project and conversation links directly into the local Scheduler database.",
+  "permissions": [
+    "scripting",
+    "sidePanel",
+    "nativeMessaging"
+  ],
+  "host_permissions": [
+    "https://chatgpt.com/*"
+  ],
+  "action": {
+    "default_title": "ChatGPT Scheduler Catalogue"
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "side_panel": {
+    "default_path": "export.html"
+  }
+}
